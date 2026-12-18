@@ -1,12 +1,13 @@
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from math import dist, hypot
 
 import pytest
 
-from formless.mannequin import aim, solve
+from formless.mannequin import Depth, aim, solve, spin
+from formless.mannequin_views import camera
 from formless.sound import audit, gap, margin
-from formless.space import SPACE
+from formless.space import SPACE, TURNED
 from formless.stances import STANCES, WAITING
 from formless.standing import load_stance
 
@@ -69,3 +70,43 @@ def test_the_front_view_stays_close_to_the_flat_drawing():
         for key in ("head", "pelvis", "left.knee", "right.ankle", "left.shoulder"):
             shift = hypot(deep[key][0] - flat[key][0], deep[key][1] - flat[key][1])
             assert shift < 30, (name, key)
+
+
+def test_spin_is_the_same_as_moving_the_camera():
+    stance = SPACE["late"]
+    before = solve(stance)
+    after = solve(spin(stance, 35))
+    front, moved = camera(before, 0, 0), camera(before, 35, 0)
+    for key, point in before.items():
+        assert front.project(after[key])[:2] == pytest.approx(moved.project(point)[:2])
+    back = solve(spin(spin(stance, 35), -35))
+    for key, point in before.items():
+        assert back[key] == pytest.approx(point, abs=1e-9)
+
+
+def test_turn_narrows_the_front_view_only():
+    s = STANCES["waiting"]
+    turned = solve(replace(s, depth=Depth(turn=(60, 60))))
+    for a, b, full in (
+        ("left.hip", "right.hip", 114),
+        ("left.shoulder", "right.shoulder", 168),
+    ):
+        assert dist(turned[a], turned[b]) == pytest.approx(full)
+        assert dist(turned[a][:2], turned[b][:2]) < 0.56 * full
+    assert turned["right.hip"][2] > 0 > turned["left.hip"][2]
+
+
+def test_turned_wind_is_a_solid_figure():
+    def thick(points):
+        return max(p[2] for p in points.values()) - min(p[2] for p in points.values())
+
+    flat, settled, turned = (
+        solve(s) for s in (STANCES["wind"], SPACE["wind"], TURNED["wind"])
+    )
+    assert audit(turned) == []
+    assert gap(turned, turned["left.hand"]) == (pytest.approx(6), "头")
+    assert thick(flat) == 0
+    assert thick(turned) > 190 > 100 > thick(settled)
+    for key in ("head", "pelvis", "left.knee", "right.ankle"):
+        shift = hypot(turned[key][0] - flat[key][0], turned[key][1] - flat[key][1])
+        assert shift < 80, key

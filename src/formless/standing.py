@@ -48,6 +48,7 @@ def load_stance(path: Path) -> Stance:
             tuple(lean["spine"]),
             tuple(map(tuple, lean["arms"])),
             tuple(lean["feet"]),
+            tuple(lean["turn"]),
         )
     return Stance(**data)
 

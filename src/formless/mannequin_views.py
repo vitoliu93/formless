@@ -7,7 +7,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .camera import Camera
 from .mannequin import FLAT, Build, solve
-from .space import SPACE
+from .space import SPACE, TURNED
 from .stances import STANCES, WAITING, build
 from .triptych import frame
 
@@ -91,6 +91,15 @@ def main():
     flat = STANCES | WAITING
     board([(k, solve(s)) for k, s in flat.items()], OUT / "flat.png")
     board([(k, solve(s)) for k, s in SPACE.items()], OUT / "space.png")
+    for name, new in TURNED.items():
+        old = flat[name]
+        board(
+            [("原画", solve(old)), ("斜侧身", solve(new))], OUT / f"{name}-turned.png"
+        )
+        page = Image.new("RGB", (1000, 730), "#f4f1e8")
+        for i, s in enumerate((old, new)):
+            page.paste(frame(build(s), s)[0].resize((500, 730)), (i * 500, 0))
+        page.save(OUT / f"{name}-front.png")
     for name, stances in (("front-flat", flat), ("front-space", SPACE)):
         page = Image.new("RGB", (6 * 500, 730), "#f4f1e8")
         for i, s in enumerate(stances.values()):

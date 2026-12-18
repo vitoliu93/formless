@@ -1,11 +1,12 @@
 import argparse
 import json
 from dataclasses import asdict
-from math import atan2, cos, pi, radians, sin
+from math import atan2, cos, hypot, pi, radians, sin
 from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+from .mannequin import FLAT
 from .pose import between
 from .pose_study import CJK, INK, JADE, PAPER, RED, Sheet, font, pt, report
 from .replay import Recording
@@ -80,13 +81,20 @@ def frame(p, s):
     sheet.line([(100, GROUND), (900, GROUND)], "#c9ccc3", 2)
     for side, tone in [(p.left, FAR), (p.right, INK)]:
         limb(side.hip, side.knee, side.ankle, (side.heel, side.toe), tone, True)
+
+    def seen(a, b, full):
+        """Shrink a body mass when the figure turns away from the viewer."""
+        ratio = hypot(b[0] - a[0], b[1] - a[1]) / full
+        return 1 if ratio > 0.999 else max(0.6, ratio)
+
     body(
         p.pelvis,
-        90,
+        90 * seen(p.left.hip, p.right.hip, FLAT.pelvis),
         61,
         atan2(p.right.hip[1] - p.left.hip[1], p.right.hip[0] - p.left.hip[0]),
     )
-    body(between(p.shoulders, p.waist, 0.40), 91, 114, radians(s.spine[1]))
+    wide = 91 * seen(p.left.shoulder, p.right.shoulder, 2 * FLAT.shoulder)
+    body(between(p.shoulders, p.waist, 0.40), wide, 114, radians(s.spine[1]))
     sheet.line([p.head, p.neck, p.shoulders, p.waist, p.pelvis], FAR, 4)
     body(p.head, 79, 97, radians(s.pitch), True)
     for a, b in [(p.left.shoulder, p.right.shoulder), (p.left.hip, p.right.hip)]:

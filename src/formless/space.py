@@ -3,7 +3,7 @@
 from dataclasses import replace
 from math import cos, hypot, radians, sin, sqrt
 
-from .mannequin import FLAT, Depth, aim, solve
+from .mannequin import FLAT, Depth, aim, solve, spin
 from .sound import audit, gap, mix
 from .stances import STANCES, WAITING
 
@@ -86,12 +86,31 @@ def settle(name, stance):
     return stance
 
 
+def profile(stance, twist=12, view=35):
+    """Read the flat drawing as a side view, then turn the figure toward the viewer.
+
+    The flat stance already bends its knees and leans its spine toward picture left.
+    So the picture plane is the figure's own fore-and-aft plane. The pelvis and the
+    shoulders go across it. `twist` leaves the shoulders a little open to the viewer.
+    """
+    stance = replace(stance, depth=Depth(turn=(90, 90 - twist)))
+    points = solve(stance)
+    reach = hypot(*FLAT.temple) + SKIN
+    hx, hy, hz = points["head"]
+    eyes = (hx - 0.80 * reach, hy + 0.36 * reach, hz - 0.48 * reach)
+    stance = near(stance, "left", eyes, (-40, 0, -40))
+    for side in ("left", "right"):
+        stance = clear(stance, side)
+    return spin(stance, -view)
+
+
+TURNED = {"wind": profile(STANCES["wind"])}
 SPACE = {name: settle(name, stance) for name, stance in (STANCES | WAITING).items()}
 
 if __name__ == "__main__":
     from .sound import margin
 
-    for name, stance in SPACE.items():
+    for name, stance in (SPACE | {"wind 斜侧": TURNED["wind"]}).items():
         points = solve(stance)
         hands = {
             side: round(gap(points, points[f"{side}.hand"])[0])

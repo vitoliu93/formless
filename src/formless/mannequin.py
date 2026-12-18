@@ -5,6 +5,7 @@ Angles are in degrees. A limb angle is what the front view shows. A depth angle
 leans the same bone toward the viewer and shortens it in the front view.
 """
 
+import itertools
 from dataclasses import dataclass, replace
 from math import asin, atan2, cos, degrees, dist, radians, sin, sqrt
 
@@ -53,6 +54,9 @@ class Depth:
     )
     feet: tuple[float, float] = (0, 0)
     """Turn of each foot from side-on toward the viewer."""
+    turn: tuple[float, float] = (0, 0)
+    """Turn of the pelvis and of the shoulders. At 0 they span the picture; at 90
+    the figure faces picture left and the `right` side is nearer the viewer."""
 
 
 def step(origin: Point, length: float, angle: float, depth: float, up=False) -> Point:
@@ -77,8 +81,9 @@ def solve(stance, build: Build = FLAT, depth: Depth | None = None) -> dict[str, 
     if abs(drops[0] - drops[1]) > build.pelvis:
         raise ValueError("Hip height difference exceeds pelvis width")
     dx = sqrt(build.pelvis**2 - (drops[0] - drops[1]) ** 2) / 2
+    low, high = (radians(a) for a in depth.turn)
     hips = [
-        (stance.hip_x + sign * dx, build.ankle + drop, 0.0)
+        (stance.hip_x + sign * dx * cos(low), build.ankle + drop, sign * dx * sin(low))
         for sign, drop in zip((-1, 1), drops, strict=True)
     ]
     points = {"pelvis": tuple((a + b) / 2 for a, b in zip(*hips, strict=True))}
@@ -96,9 +101,9 @@ def solve(stance, build: Build = FLAT, depth: Depth | None = None) -> dict[str, 
         sign = (-1, 1)[i]
         x, y, z = points["chest"]
         last = points[f"{side}.shoulder"] = (
-            x + sign * build.shoulder * cos(tilt),
+            x + sign * build.shoulder * cos(tilt) * cos(high),
             y - sign * build.shoulder * sin(tilt),
-            z,
+            z + sign * build.shoulder * cos(tilt) * sin(high),
         )
         for name, length, angle, lean in zip(
             ("elbow", "wrist", "hand"),
@@ -168,3 +173,47 @@ def aim(stance, side: str, target: Point, build: Build = FLAT, push: Point = (0,
     arms[i] = (a, b, arms[i][2])
     leans[i] = (ta, tb, leans[i][2])
     return replace(stance, arms=tuple(arms), depth=replace(depth, arms=tuple(leans)))
+
+
+def spin(stance, angle: float, build: Build = FLAT):
+    """Turn the whole figure about the vertical line through the pelvis.
+
+    A positive angle turns a figure that faces the viewer toward picture left.
+    """
+    depth = stance.depth or Depth()
+    points = solve(stance, build)
+    c, s = cos(radians(angle)), sin(radians(angle))
+    ox, _, oz = points["pelvis"]
+
+    def turned(name):
+        x, y, z = points[name]
+        x, z = x - ox, z - oz
+        return ox + x * c - z * s, y, oz + x * s + z * c
+
+    def chain(names, up=False):
+        pairs = []
+        for a, b in itertools.pairwise(names):
+            limb, lean = heading(turned(a), turned(b))
+            pairs.append(((180 - limb + 180) % 360 - 180 if up else limb, lean))
+        return tuple(p[0] for p in pairs), tuple(p[1] for p in pairs)
+
+    spine, spine_lean = chain(("pelvis", "waist", "chest", "neck", "head"), True)
+    arms, legs = [], []
+    for side in ("left", "right"):
+        arms.append(
+            chain([f"{side}.{k}" for k in ("shoulder", "elbow", "wrist", "hand")])
+        )
+        legs.append(chain([f"{side}.{k}" for k in ("hip", "knee", "ankle")]))
+    return replace(
+        stance,
+        spine=spine,
+        arms=tuple(a for a, _ in arms),
+        legs=tuple(a for a, _ in legs),
+        depth=Depth(
+            legs=tuple(t for _, t in legs),
+            spine=spine_lean,
+            arms=tuple(t for _, t in arms),
+            feet=tuple(f - angle for f in depth.feet),
+            turn=tuple(t + angle for t in depth.turn),
+        ),
+    )
