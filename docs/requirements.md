@@ -6,7 +6,7 @@
 
 **骨架只在三维里定义，二维站姿是它的正面投影。** 换机位、换比例都从同一份三维姿态出发。
 
-**当前结论：六个二维预设已改由[三维人形](../src/formless/mannequin.py)投影得到，画面与改造前一致。** 预设没有深度，侧面看是一张纸片。给两个姿态手设了深度，见 `output/mannequin/depth.png`。下一步让每个预设带上深度，再把关节和重心检查搬到三维。真人对照只作参考，不作验收，见[动作捕捉对照](mocap.md)。
+**当前结论：六个预设各有一份空间版本，通过三维检查：手臂不穿过身体，重心落在双脚之内，触额和搭腕在空间里真的碰到。** 见 [space.py](../src/formless/space.py) 和 `output/mannequin/space.png`。画图仍用没有深度的原预设，正面画面未变。**空间版本从侧面看仍很薄。** 原画是正面的躯干配侧面的腿，这种画法在空间里不成立。下一步给躯干和骨盆加朝向，把姿态改成真正的斜侧身，这会改变正面画面。真人对照只作参考，不作验收，见[动作捕捉对照](mocap.md)。
 
 ## 判断标准
 
@@ -46,7 +46,7 @@
 | 等待、眺望、迎风 | `uv run formless-stances --figures` | `output/stances/` 下的 `board.png`、`silhouettes.png`、`pencils.png` 和 `balance.json` |
 | 静候、是你吗、迟了 | `uv run formless-stances --waiting --figures` | `output/waiting/` 下的同名文件 |
 | 《迟了》精修与写意对照 | `uv run python -m formless.late_free` | `output/late-free/pair.png` |
-| 三维人形多机位 | `uv run python -m formless.mannequin_views` | `output/mannequin/flat.png` 和 `depth.png` |
+| 三维人形多机位 | `uv run python -m formless.mannequin_views` | `output/mannequin/` 下的 `space.png`（空间版本四机位）、`flat.png`（原预设）、`front-space.png` 与 `front-flat.png`（正面对照） |
 | 骨长比例对照 | `uv run python -m formless.mocap_check` | `output/mocap/report.json` |
 | 自动检查 | `uv run pytest -q` | 查看失败和跳过的用例。跳过原生画笔测试不算通过该项验收 |
 
@@ -93,7 +93,7 @@
 
 | 优先级 | 工作 | 状态 |
 | --- | --- | --- |
-| 当前 | 给六个预设加深度，脚改为朝向观察者；把关节、重心和接触检查搬到三维（R11、R13） | 二维预设已由三维人形投影，深度只手设了两个姿态 |
+| 当前 | 给躯干和骨盆加朝向，把六个姿态改成真正的斜侧身，再让画图改用空间版本（R11、R13） | 空间版本已通过穿模、重心、接触检查；侧面仍薄；画图仍用原预设 |
 | 后续 | 比例做成几套可选风格（R10） | 骨长已是参数，只有一套 |
 | 后续 | 连续动作：轨迹、接触与支撑转换（R12） | 已有一段手设的三维抬手动作 |
 | 独立扩展 | 阶段 0–1 的压感试笔与 2B 回放已可用。写意、光色、材质、发丝、衣褶与场景单独维护（R02–R09） | 不作为核心验收条件 |

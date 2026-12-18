@@ -6,8 +6,10 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from .camera import Camera
-from .mannequin import FLAT, Build, Depth, solve
-from .stances import STANCES, WAITING
+from .mannequin import FLAT, Build, solve
+from .space import SPACE
+from .stances import STANCES, WAITING, build
+from .triptych import frame
 
 VIEWS = (("正面", 0, 0), ("斜前方", 45, 0), ("侧面", 90, 0), ("俯视", 0, 50))
 W, H = 420, 760
@@ -24,19 +26,6 @@ CHAINS = (
         for chain in ("shoulder elbow wrist hand", "hip knee ankle toe heel ankle")
     ),
 )
-# Hand-set leans for the two poses whose arms must pass in front of the body.
-DEPTHS = {
-    "late": Depth(
-        legs=((4, -6), (4, -6)),
-        spine=(-4, 6, 14, 22),
-        arms=((14, 30, 30), (20, 18, 18)),
-    ),
-    "wind": Depth(
-        legs=((10, -8), (-12, -22)),
-        spine=(4, 2, 4, 6),
-        arms=((10, 34, 30), (-14, 10, 10)),
-    ),
-}
 
 
 def camera(points, yaw, pitch):
@@ -99,13 +88,14 @@ def board(rows, path: Path):
 
 
 def main():
-    stances = STANCES | WAITING
-    board([(k, solve(s)) for k, s in stances.items()], OUT / "flat.png")
-    rows = []
-    for name, depth in DEPTHS.items():
-        rows.append((name, solve(stances[name])))
-        rows.append((name + " 加深度", solve(stances[name], depth=depth)))
-    board(rows, OUT / "depth.png")
+    flat = STANCES | WAITING
+    board([(k, solve(s)) for k, s in flat.items()], OUT / "flat.png")
+    board([(k, solve(s)) for k, s in SPACE.items()], OUT / "space.png")
+    for name, stances in (("front-flat", flat), ("front-space", SPACE)):
+        page = Image.new("RGB", (6 * 500, 730), "#f4f1e8")
+        for i, s in enumerate(stances.values()):
+            page.paste(frame(build(s), s)[0].resize((500, 730)), (i * 500, 0))
+        page.save(OUT / f"{name}.png")
 
 
 if __name__ == "__main__":

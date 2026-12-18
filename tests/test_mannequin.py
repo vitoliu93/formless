@@ -4,8 +4,9 @@ from math import cos, dist, radians, sin, sqrt
 import pytest
 
 from formless.mannequin import FLAT, Depth, solve
-from formless.mannequin_views import DEPTHS, camera
+from formless.mannequin_views import camera
 from formless.measurement import landmarks
+from formless.space import SPACE
 from formless.stances import GROUND, STANCES, WAITING, build
 
 ALL = STANCES | WAITING
@@ -65,9 +66,9 @@ def test_front_view_is_the_old_drawing(name):
         assert new[key] == pytest.approx(point, abs=1e-9)
 
 
-@pytest.mark.parametrize("name", DEPTHS)
+@pytest.mark.parametrize("name", SPACE)
 def test_depth_keeps_every_bone_length(name):
-    flat, deep = solve(ALL[name]), solve(ALL[name], depth=DEPTHS[name])
+    flat, deep = solve(ALL[name]), solve(SPACE[name])
     for (a, b), length in BONES.items():
         assert dist(flat[a], flat[b]) == pytest.approx(length)
         assert dist(deep[a], deep[b]) == pytest.approx(length)
@@ -75,6 +76,7 @@ def test_depth_keeps_every_bone_length(name):
     for side in ("left", "right"):
         assert deep[f"{side}.ankle"][1] == pytest.approx(FLAT.ankle)
         assert deep[f"{side}.heel"][1] == deep[f"{side}.toe"][1] == 0
+        assert deep[f"{side}.toe"][2] > deep[f"{side}.heel"][2]
 
 
 def test_depth_leans_to_the_viewer_and_shortens_the_front_view():

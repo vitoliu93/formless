@@ -5,8 +5,8 @@ Angles are in degrees. A limb angle is what the front view shows. A depth angle
 leans the same bone toward the viewer and shortens it in the front view.
 """
 
-from dataclasses import dataclass
-from math import cos, radians, sin, sqrt
+from dataclasses import dataclass, replace
+from math import asin, atan2, cos, degrees, dist, radians, sin, sqrt
 
 Point = tuple[float, float, float]
 
@@ -24,6 +24,7 @@ class Build:
     heel: Point
     toe: Point
     temple: tuple[float, float]
+    trunk: float
 
 
 FLAT = Build(
@@ -36,6 +37,7 @@ FLAT = Build(
     heel=(32, 0, 0),
     toe=(-94, 0, 0),
     temple=(57, 38),
+    trunk=52,
 )
 
 
@@ -49,6 +51,8 @@ class Depth:
         (0, 0, 0),
         (0, 0, 0),
     )
+    feet: tuple[float, float] = (0, 0)
+    """Turn of each foot from side-on toward the viewer."""
 
 
 def step(origin: Point, length: float, angle: float, depth: float, up=False) -> Point:
@@ -60,8 +64,9 @@ def step(origin: Point, length: float, angle: float, depth: float, up=False) -> 
     )
 
 
-def solve(stance, build: Build = FLAT, depth: Depth = Depth()) -> dict[str, Point]:
+def solve(stance, build: Build = FLAT, depth: Depth | None = None) -> dict[str, Point]:
     """Place every joint. Both ankles rest at ankle height above the ground."""
+    depth = depth or getattr(stance, "depth", None) or Depth()
     drops = [
         sum(
             length * cos(radians(a)) * cos(radians(t))
@@ -108,6 +113,58 @@ def solve(stance, build: Build = FLAT, depth: Depth = Depth()) -> dict[str, Poin
             ("knee", "ankle"), build.leg, stance.legs[i], depth.legs[i], strict=True
         ):
             last = points[f"{side}.{name}"] = step(last, length, angle, lean)
-        for name, offset in (("heel", build.heel), ("toe", build.toe)):
-            points[f"{side}.{name}"] = (last[0] + offset[0], 0.0, last[2] + offset[2])
+        yaw = radians(depth.feet[i])
+        for name, (x, _, z) in (("heel", build.heel), ("toe", build.toe)):
+            points[f"{side}.{name}"] = (
+                last[0] + x * cos(yaw) + z * sin(yaw),
+                0.0,
+                last[2] + z * cos(yaw) - x * sin(yaw),
+            )
     return points
+
+
+def elbow(
+    shoulder: Point, wrist: Point, upper: float, fore: float, hint: Point
+) -> Point:
+    """The point nearest the hint that keeps both arm bones at their length."""
+    d = dist(shoulder, wrist)
+    if not abs(upper - fore) < d < upper + fore:
+        raise ValueError("手够不到目标")
+    axis = [(b - a) / d for a, b in zip(shoulder, wrist, strict=True)]
+    along = (upper**2 - fore**2 + d * d) / (2 * d)
+    out = [h - a for a, h in zip(shoulder, hint, strict=True)]
+    dot = sum(x * y for x, y in zip(out, axis, strict=True))
+    out = [x - dot * y for x, y in zip(out, axis, strict=True)]
+    size = sqrt(sum(x * x for x in out))
+    if size < 1e-9:
+        raise ValueError("肘的方向不确定")
+    k = sqrt(upper**2 - along**2) / size
+    return tuple(
+        a + along * u + k * v for a, u, v in zip(shoulder, axis, out, strict=True)
+    )
+
+
+def heading(a: Point, b: Point) -> tuple[float, float]:
+    """The limb angle and depth angle of the bone from a to b."""
+    x, y, z = ((q - p) / dist(a, b) for p, q in zip(a, b, strict=True))
+    return degrees(atan2(x, -y)), degrees(asin(max(-1, min(1, z))))
+
+
+def aim(stance, side: str, target: Point, build: Build = FLAT, push: Point = (0, 0, 0)):
+    """Move one hand end to the target. The hand keeps its direction.
+
+    `push` moves the old elbow before the nearest new elbow is chosen.
+    """
+    depth = stance.depth or Depth()
+    points = solve(stance, build)
+    i = ("left", "right").index(side)
+    hand, wrist, old = (points[f"{side}.{k}"] for k in ("hand", "wrist", "elbow"))
+    shoulder = points[f"{side}.shoulder"]
+    goal = tuple(t - h + w for t, h, w in zip(target, hand, wrist, strict=True))
+    hint = tuple(o + p for o, p in zip(old, push, strict=True))
+    joint = elbow(shoulder, goal, *build.arm[:2], hint)
+    (a, ta), (b, tb) = heading(shoulder, joint), heading(joint, goal)
+    arms, leans = list(stance.arms), list(depth.arms)
+    arms[i] = (a, b, arms[i][2])
+    leans[i] = (ta, tb, leans[i][2])
+    return replace(stance, arms=tuple(arms), depth=replace(depth, arms=tuple(leans)))

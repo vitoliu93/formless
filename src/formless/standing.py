@@ -16,7 +16,7 @@ from math import (
 )
 from pathlib import Path
 
-from .mannequin import FLAT
+from .mannequin import FLAT, Depth
 from .stances import Stance, build
 
 
@@ -26,7 +26,7 @@ def load_stance(path: Path) -> Stance:
     if (
         not isinstance(data, dict)
         or set(data) - expected
-        or expected - {"breeze"} - set(data)
+        or expected - {"breeze", "depth"} - set(data)
     ):
         raise ValueError("需要单个 *-stance.json 参数文件，而非关节点或笔迹")
     for name, width in (("arms", 3), ("legs", 2)):
@@ -41,6 +41,14 @@ def load_stance(path: Path) -> Stance:
     if not isinstance(data["spine"], list) or len(data["spine"]) != 4:
         raise ValueError("spine 需要四个角度")
     data["spine"] = tuple(data["spine"])
+    if data.get("depth") is not None:
+        lean = data["depth"]
+        data["depth"] = Depth(
+            tuple(map(tuple, lean["legs"])),
+            tuple(lean["spine"]),
+            tuple(map(tuple, lean["arms"])),
+            tuple(lean["feet"]),
+        )
     return Stance(**data)
 
 

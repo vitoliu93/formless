@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .mannequin import solve
+from .mannequin import Depth, solve
 from .pose import Pose, Side
 
 GROUND = 1319
@@ -18,6 +18,7 @@ class Stance:
     arms: tuple[tuple[float, float, float], tuple[float, float, float]]
     lead: str | None
     breeze: float | None = None
+    depth: Depth | None = None
 
 
 STANCES = {
