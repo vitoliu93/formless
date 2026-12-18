@@ -18,7 +18,7 @@ from math import (
 )
 from pathlib import Path
 
-from .mannequin import FLAT, Depth, lay, solve
+from .mannequin import FLAT, Depth, aim, lay, solve
 from .sound import audit, bend
 from .stances import Stance, build
 
@@ -155,6 +155,19 @@ def touch(s: Stance, side: str, target: str) -> Stance:
             continue
         arm = [solve(solved)[f"{side}.{k}"] for k in ("elbow", "wrist", "hand")]
         found.append((dist(arm[0], old) + 2 * bend(*arm), solved))
+    if not found and target != "temple":
+        # No flat rest works. Touch the joint with the fingertips instead.
+        size = dist(shoulder, joint)
+        tip = tuple(
+            j + (GRIP + 4) * c / size for j, c in zip(joint, toward, strict=True)
+        )
+        for push in pushes:
+            try:
+                solved = aim(s, side, tip, push=push)
+                checked_pose(solved)
+            except ValueError:
+                continue
+            found.append((dist(solve(solved)[f"{side}.elbow"], old), solved))
     if not found:
         raise ValueError(f"接触点够不到或会穿过身体：{reason}")
     return min(found, key=lambda pair: pair[0])[1]

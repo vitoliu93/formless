@@ -8,8 +8,8 @@ from PIL import ImageFilter
 from formless.figure import figure
 from formless.mannequin import Depth, aim, solve, spin
 from formless.mannequin_views import camera
-from formless.sound import audit, bend, gap, margin, mix
-from formless.space import SPACE, TURNED
+from formless.sound import audit, bend, gap, margin, mix, reach
+from formless.space import SPACE, TURNED, apart
 from formless.stances import STANCES, WAITING, build
 from formless.standing import checked_pose, load_stance, solve_contact
 
@@ -230,3 +230,26 @@ def test_contact_in_space(name, side, target, tmp_path):
 def test_contact_that_cannot_be_made_is_refused():
     with pytest.raises(ValueError, match="够不到或会穿过身体"):
         solve_contact(TURNED["wind"], "left", "wrist")
+
+
+def test_every_contact_of_the_turned_figures_touches():
+    def palm_to(points, side, a, b):
+        return reach(palm(points, side), points[a], points[b])
+
+    quiet, looking, late = (solve(TURNED[k]) for k in ("quiet", "looking", "late"))
+    assert dist(palm(quiet, "right"), quiet["left.wrist"]) == pytest.approx(
+        29.5, abs=0.5
+    )
+    assert dist(palm(looking, "left"), looking["right.wrist"]) == pytest.approx(
+        29.5, abs=0.5
+    )
+    assert 20 <= palm_to(late, "right", "left.shoulder", "left.elbow") <= 24
+    assert 20 <= palm_to(late, "left", "right.shoulder", "right.elbow") <= 24
+    for side in ("left", "right"):
+        assert apart(late, side)[1] >= 16
+
+
+def test_contact_falls_back_to_the_fingertips():
+    solved = solve(solve_contact(TURNED["waiting"], "right", "wrist"))
+    assert audit(solved) == []
+    assert dist(solved["right.hand"], solved["left.wrist"]) == pytest.approx(26)

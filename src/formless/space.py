@@ -1,10 +1,11 @@
 """The six stances as figures in space: feet turned, arms in front of the body."""
 
+import itertools
 from dataclasses import replace
 from math import cos, hypot, radians, sin, sqrt
 
-from .mannequin import FLAT, Depth, aim, lay, solve, spin
-from .sound import audit, gap, mix
+from .mannequin import FLAT, Depth, aim, heading, lay, solve, spin
+from .sound import audit, gap, mix, reach
 from .stances import STANCES, WAITING
 
 SKIN = 6
@@ -60,6 +61,51 @@ def rest(stance, side, palm, normal, push=(0, 0, 0)):
         except ValueError:
             palm = mix(palm, shoulder, 0.03)
     raise ValueError(f"{side} 手够不到目标")
+
+
+def apart(points, side):
+    """How far the palm and the forearm of one arm are from the other arm."""
+    other = "right" if side == "left" else "left"
+    upper = (points[f"{other}.shoulder"], points[f"{other}.elbow"])
+    fore = (points[f"{other}.elbow"], points[f"{other}.wrist"])
+    palm = mix(points[f"{side}.wrist"], points[f"{side}.hand"], 0.5)
+    mine = [
+        mix(points[f"{side}.elbow"], points[f"{side}.wrist"], i / 8) for i in range(9)
+    ]
+    return reach(palm, *upper), min(reach(q, *fore) for q in mine)
+
+
+def tuck(stance, side, grip=ARM + 2, room=ARM - 4):
+    """Fold one forearm so that its palm lies on the other upper arm.
+
+    The upper arm stays. Of the forearm directions that work, take the one nearest
+    the present one. The wrist is straight, so the hand lies across the arm it holds.
+    """
+    i = ("left", "right").index(side)
+    points = solve(stance)
+    now = tuple(
+        w - e
+        for w, e in zip(points[f"{side}.wrist"], points[f"{side}.elbow"], strict=True)
+    )
+    limb, lean = heading((0, 0, 0), now)
+    turns = sorted(
+        itertools.product(range(-64, 65, 4), range(-64, 65, 4)),
+        key=lambda pair: hypot(*pair),
+    )
+    for da, dt in turns:
+        if abs(lean + dt) > 88:
+            continue
+        arms, leans = list(stance.arms), list(stance.depth.arms)
+        arms[i] = (arms[i][0], limb + da, limb + da)
+        leans[i] = (leans[i][0], lean + dt, lean + dt)
+        tried = replace(
+            stance, arms=tuple(arms), depth=replace(stance.depth, arms=tuple(leans))
+        )
+        found = solve(tried)
+        palm, clear_of = apart(found, side)
+        if abs(palm - grip) <= 2 and clear_of >= room and not audit(found):
+            return tried
+    raise ValueError(f"{side} 手放不到对侧上臂")
 
 
 def clear(stance, side, step=6, limit=40):
@@ -154,6 +200,7 @@ def profile(name, stance, twist=12, view=35):
         hold = mix(points["right.shoulder"], points["right.elbow"], 0.7)
         target = (hold[0] - 2 * grip, hold[1], hold[2] - 10)
         stance = rest(stance, "left", target, (-1, 0, 0), (-120, -20, -30))
+        stance = tuck(tuck(stance, "right"), "left")
     back = name == "looking"
     for side, out in (("left", -3), ("right", 3)):
         stance = free(stance, side, (4 if back else -6, 0, out))
