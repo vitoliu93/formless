@@ -18,11 +18,11 @@ from math import (
 )
 from pathlib import Path
 
+from .intent import NECK
 from .mannequin import FLAT, Depth, aim, lay, solve
 from .sound import audit, bend, cross
 from .stances import Stance, build
 
-NECK = 90
 GRIP = 22
 PALM = 6
 

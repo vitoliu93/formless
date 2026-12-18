@@ -71,6 +71,8 @@ def steady(stance: Stance, least: float = 15.0, build: Build = FLAT) -> Stance
 - 必须：每个 `place` 满足上表。
 - 必须：手臂的肘、腕、手末端都不低于地面。
 - 必须：`body` 带 `depth` 时抛 `ValueError`。
+- 必须：头与肩的朝向相差超过 90°（`look + view + twist − 90` 的绝对值大于 90）时抛 `ValueError`。
+- 必须：`knee`、`foot` 以外的位置带了 `of` 时抛 `ValueError`。
 - 必须：摆不出来时抛 `ValueError`，消息写明哪只手、哪个位置。
 - 必须：对[六个现有姿态的意图](#六个现有姿态)，`pose` 得到的关节与 `tests/data/turned_baseline.json` 相差不超过 2。
 - 不许：模块里出现姿态名。`rg -n "waiting|looking|wind|quiet|hope|late" src/formless/intent.py` 没有结果。

@@ -15,6 +15,7 @@ from .stances import Stance
 from .steady import steady
 
 SIDES = ("left", "right")
+NECK = 90
 LABELS = {"left": "左", "right": "右"}
 LEANING = ("wrist", "elbow", "upper_arm")
 LEGWARD = ("knee", "foot")
@@ -450,6 +451,10 @@ def arrange(intent: Intent, build: Build = FLAT) -> Stance:
             raise ValueError(
                 f"{LABELS[side]}手 {hand.place} 的 of 只能是 left 或 right"
             )
+        if hand.of and hand.place not in LEGWARD:
+            raise ValueError(f"{LABELS[side]}手 {hand.place} 不用 of")
+    if abs(intent.look + intent.view + intent.twist - 90) > NECK:
+        raise ValueError(f"头相对肩的转动超过 {NECK}°")
     stance = replace(
         intent.body,
         depth=Depth(turn=(90, 90 - intent.twist), head=intent.look + intent.view),

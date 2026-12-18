@@ -418,3 +418,14 @@ print(len(calls))
 """
     run = [sys.executable, "-c", code]
     assert subprocess.check_output(run, text=True).strip() == "0"
+
+
+def test_a_side_for_a_place_that_takes_none_is_refused():
+    with pytest.raises(ValueError, match="左手 brow 不用 of"):
+        arrange(Intent(STAND, Hand("brow", "left")))
+
+
+def test_a_head_turned_too_far_from_the_shoulders_is_refused():
+    with pytest.raises(ValueError, match="头相对肩的转动超过 90°"):
+        arrange(Intent(STAND, look=170))
+    arrange(Intent(STAND, look=120))
