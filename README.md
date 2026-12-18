@@ -1,6 +1,6 @@
 # 无相 · Formless
 
-核心目标是准确表示人物结构和动作。当前支持可编辑的二维站姿和单一三维姿态的多机位对照，已对照两张真人照片，尚未用留出样本验证准确性。剪影和铅笔稿用于检查姿态，艺术风格属于可选扩展。
+核心目标是准确表示人物结构和动作。当前支持可编辑的二维站姿和单一三维姿态的多机位对照，已对照两张真人照片和 8 位真人的动作捕捉骨架，腿偏长，尚未修正和验收。剪影和铅笔稿用于检查姿态，艺术风格属于可选扩展。
 
 [引擎需求与进度](docs/requirements.md) · [技术方案](docs/design.md)
 
@@ -18,7 +18,7 @@
 
 ## 真人对照
 
-在 macOS 上运行 `uv run python -m formless.reference`。首次运行从 Pexels 下载两张照片，核对 SHA-256 后缓存。打开 `output/reference/late.png` 和 `wind.png`。逐点偏差、对齐参数和未加接触约束的迎风预设见同目录的 `report.json`。详见[参考图与标注口径](docs/reference.md)。
+在 macOS 上运行 `uv run python -m formless.reference`。首次运行从 Pexels 下载两张照片，核对 SHA-256 后缓存。打开 `output/reference/late.png` 和 `wind.png`。逐点偏差、对齐参数和未加接触约束的迎风预设见同目录的 `report.json`。详见[参考图与标注口径](docs/reference.md)。单张照片测不出骨长，骨长比例用[动作捕捉数据对照](docs/mocap.md)：运行 `uv run python -m formless.mocap_check`。
 
 ## 试笔
 
