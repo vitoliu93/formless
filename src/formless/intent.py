@@ -30,8 +30,8 @@ SLACK = 25
 """Wrists that bend less than this are equally good. Then the elbow decides."""
 PROP = 50
 """The same for a wrist that holds the jaw up: it bends back."""
-THICK = {"shoulder": 12, "elbow": 9, "wrist": 5, "hip": 26, "knee": 16}
-"""Radius of the bone that starts at each joint."""
+ROUNDS = 4
+"""How often the hands and the balance may take turns."""
 
 
 @dataclass(frozen=True)
@@ -111,7 +111,9 @@ def trunk(points, p):
 
 
 def fits(stance, points, side, hand, build):
-    """Is the palm where its place says it is?"""
+    """Is the palm where its place says it is, and the arm above the ground?"""
+    if min(points[f"{side}.{k}"][1] for k in ("elbow", "wrist", "hand")) < 0:
+        return False
     palm = middle(points, side)
     pelvis, head = points["pelvis"], points["head"]
     other, leg = opposite(side), hand.of or side
@@ -217,27 +219,13 @@ def spots(stance, points, side, hand, build):
                     yield plus(mix(*bone, t), n, ARM + 2), n
 
 
-def crowd(points, side, met):
-    """How deep one arm goes into the legs, and into the other arm if it is set."""
-
-    def bones(side, names):
-        return [
-            (points[f"{side}.{a}"], points[f"{side}.{b}"], THICK[a])
-            for a, b in itertools.pairwise(names)
-        ]
-
-    arm = ("shoulder", "elbow", "wrist", "hand")
-    rest = [b for leg in SIDES for b in bones(leg, ("hip", "knee", "ankle"))]
-    if met:
-        rest += bones(opposite(side), arm)
-    deep = 0
-    for (a, b, r), (c, d, q) in itertools.product(bones(side, arm), rest):
-        near = min(
-            *(reach(mix(a, b, i / 8), c, d) for i in range(9)),
-            *(reach(mix(c, d, i / 8), a, b) for i in range(9)),
-        )
-        deep += max(0, 0.6 * (r + q) - near)
-    return deep
+def crowd(points, side, met, build):
+    """Where one arm passes through a leg, or through the other arm if it is set."""
+    return [
+        f
+        for f in cross(points, build)
+        if (f.startswith(LABELS[side]) if f.endswith("腿") else met)
+    ]
 
 
 def faults(points, side, build):
@@ -253,9 +241,8 @@ def sound(stance, side, hand, build, met):
     points = solve(stance, build)
     return (
         fits(stance, points, side, hand, build)
-        and min(points[f"{side}.{k}"][1] for k in ("wrist", "hand")) >= 0
         and not faults(points, side, build)
-        and not crowd(points, side, met)
+        and not crowd(points, side, met, build)
     )
 
 
@@ -380,7 +367,7 @@ def place(stance, side, hand, back, build, met):
                 continue
             for _ in range(20):
                 points = solve(tried, build)
-                if not crowd(points, side, met):
+                if not crowd(points, side, met, build):
                     break
                 x, y, z = points[f"{side}.hand"]
                 goal = (x, y, z + 6 * s)
@@ -392,10 +379,9 @@ def place(stance, side, hand, back, build, met):
                         goal = mix(goal, points[f"{side}.shoulder"], 0.03)
                 else:
                     break
-            points = solve(tried, build)
-            if not faults(points, side, build) and not crowd(points, side, met):
+            if sound(tried, side, hand, build, met):
                 return tried
-        raise ValueError("手臂无法移出身体或腿")
+        raise ValueError("手臂无法移出身体或腿，或者会伸进地面")
     try:
         tried = known(stance, side, hand, back, build)
     except ValueError:
@@ -422,7 +408,7 @@ def fold(stance, build):
                 hold = mix(points[f"{other}.shoulder"], points[f"{other}.elbow"], t)
                 spot = plus(hold, (-lift - ahead, -down, 10 * outward(side)))
                 tried = rest(tried, side, spot, (-1, 0, 0), push, build)
-            tried = tuck(tuck(tried, "right"), "left")
+            tried = tuck(tuck(tried, "right", build=build), "left", build=build)
         except ValueError:
             continue
         if all(sound(tried, side, Hand("upper_arm"), build, True) for side in SIDES):
@@ -430,27 +416,12 @@ def fold(stance, build):
     raise ValueError("左手和右手摆不到 upper_arm：两臂抱不起来")
 
 
-def arrange(intent: Intent, build: Build = FLAT) -> Stance:
-    """The figure in its own frame: front is -X, the `right` side is +Z."""
-    hands = {"left": intent.left, "right": intent.right}
-    for side, hand in hands.items():
-        if hand.place not in PLACES:
-            raise ValueError(f"{LABELS[side]}手的位置未知：{hand.place}")
-        if hand.of not in (None, *SIDES):
-            raise ValueError(
-                f"{LABELS[side]}手 {hand.place} 的 of 只能是 left 或 right"
-            )
-    stance = replace(
-        intent.body,
-        depth=Depth(turn=(90, 90 - intent.twist), head=intent.look + intent.view),
-    )
+def settle(stance, hands, build):
+    """Put both hands in their places on a body that already has its depth."""
+    both = f"左手 {hands['left'].place}、右手 {hands['right'].place}"
     leaning = [side for side in SIDES if hands[side].place in LEANING]
     if [h.place for h in hands.values()] == ["upper_arm"] * 2:
         stance = fold(stance, build)
-    elif len(leaning) == 2:
-        raise ValueError(
-            f"左手 {intent.left.place} 和右手 {intent.right.place} 互相依赖，排不出先后"
-        )
     else:
         order = sorted(SIDES, key=leaning.__contains__)
         for met, side in enumerate(order):
@@ -463,11 +434,30 @@ def arrange(intent: Intent, build: Build = FLAT) -> Stance:
                 ) from error
     points = solve(stance, build)
     if found := audit(points, build) + cross(points, build):
-        raise ValueError(
-            f"左手 {intent.left.place}、右手 {intent.right.place} 时"
-            f"这个身体摆不成：{'、'.join(found)}"
-        )
+        raise ValueError(f"{both} 时这个身体摆不成：{'、'.join(found)}")
     return stance
+
+
+def arrange(intent: Intent, build: Build = FLAT) -> Stance:
+    """The figure in its own frame: front is -X, the `right` side is +Z."""
+    if intent.body.depth is not None:
+        raise ValueError("body 不能带 depth：深度由意图决定")
+    hands = {"left": intent.left, "right": intent.right}
+    for side, hand in hands.items():
+        if hand.place not in PLACES:
+            raise ValueError(f"{LABELS[side]}手的位置未知：{hand.place}")
+        if hand.of not in (None, *SIDES):
+            raise ValueError(
+                f"{LABELS[side]}手 {hand.place} 的 of 只能是 left 或 right"
+            )
+    stance = replace(
+        intent.body,
+        depth=Depth(turn=(90, 90 - intent.twist), head=intent.look + intent.view),
+    )
+    places = [hand.place for hand in hands.values()]
+    if all(p in LEANING for p in places) and places != ["upper_arm"] * 2:
+        raise ValueError(f"左手 {places[0]} 和右手 {places[1]} 互相依赖，排不出先后")
+    return settle(stance, hands, build)
 
 
 def pose(intent: Intent, build: Build = FLAT) -> Stance:
@@ -476,8 +466,36 @@ def pose(intent: Intent, build: Build = FLAT) -> Stance:
 
 
 def stand(intent: Intent, least: float = 15.0, build: Build = FLAT) -> Stance:
-    """The figure ready to draw: posed, then moved over its feet until it is steady."""
+    """The figure ready to draw: posed, then moved over its feet until it is steady.
+
+    The move can take a hand off a leg. Then both hands are put back on the moved body.
+    """
+    hands = {"left": intent.left, "right": intent.right}
+
+    def astray(body):
+        points = solve(body, build)
+        return [
+            side
+            for side, hand in hands.items()
+            if not fits(body, points, side, hand, build)
+        ]
+
     stance = steady(pose(intent, build), least, build)
+    body = spin(stance, intent.view, build)
+    for _ in range(ROUNDS):
+        if not astray(body):
+            break
+        arms = replace(body.depth, arms=Depth().arms)
+        body = replace(body, arms=intent.body.arms, depth=arms)
+        try:
+            body = settle(body, hands, build)
+        except ValueError as error:
+            raise ValueError(f"站稳之后{error}") from error
+        stance = steady(spin(body, -intent.view, build), least, build)
+        body = spin(stance, intent.view, build)
+    if off := astray(body):
+        names = "、".join(f"{LABELS[side]}手摆不到 {hands[side].place}" for side in off)
+        raise ValueError(f"站稳之后{names}")
     points = solve(stance, build)
     if found := audit(points, build) + cross(points, build):
         raise ValueError(f"站稳之后摆不成：{'、'.join(found)}")

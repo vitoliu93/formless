@@ -4,7 +4,7 @@ import itertools
 from dataclasses import replace
 from math import hypot
 
-from .mannequin import heading, solve
+from .mannequin import FLAT, Build, heading, solve
 from .sound import audit, mix, reach
 
 SKIN = 6
@@ -23,14 +23,14 @@ def apart(points, side):
     return reach(palm, *upper), min(reach(q, *fore) for q in mine)
 
 
-def tuck(stance, side, grip=ARM + 2, room=ARM - 4):
+def tuck(stance, side, grip=ARM + 2, room=ARM - 4, build: Build = FLAT):
     """Fold one forearm so that its palm lies on the other upper arm.
 
     The upper arm stays. Of the forearm directions that work, take the one nearest
     the present one. The wrist is straight, so the hand lies across the arm it holds.
     """
     i = ("left", "right").index(side)
-    points = solve(stance)
+    points = solve(stance, build)
     now = tuple(
         w - e
         for w, e in zip(points[f"{side}.wrist"], points[f"{side}.elbow"], strict=True)
@@ -49,8 +49,8 @@ def tuck(stance, side, grip=ARM + 2, room=ARM - 4):
         tried = replace(
             stance, arms=tuple(arms), depth=replace(stance.depth, arms=tuple(leans))
         )
-        found = solve(tried)
+        found = solve(tried, build)
         palm, clear_of = apart(found, side)
-        if abs(palm - grip) <= 2 and clear_of >= room and not audit(found):
+        if abs(palm - grip) <= 2 and clear_of >= room and not audit(found, build):
             return tried
     raise ValueError(f"{side} 手放不到对侧上臂")
