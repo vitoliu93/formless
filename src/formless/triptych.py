@@ -118,7 +118,7 @@ def frame(p, s):
 
 
 def board(images, paper, labels):
-    result = Image.new("RGB", (3000, 1580), paper)
+    result = Image.new("RGB", (1000 * len(labels), 1580), paper)
     d = ImageDraw.Draw(result)
     for i, (key, cn, im) in enumerate(
         zip(labels, labels.values(), images, strict=True)
