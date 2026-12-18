@@ -1,5 +1,6 @@
 """One set of outlines feeds both the silhouette and the pencil strokes."""
 
+from itertools import product
 from math import atan2, cos, hypot, pi, radians, sin
 from random import Random
 
@@ -317,9 +318,9 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
             )
             return z > spine[2]
 
-        parts = (("shoulder", "elbow"), ("elbow", "wrist"), ("wrist", "hand"))
+        parts_of_arm = (("shoulder", "elbow"), ("elbow", "wrist"), ("wrist", "hand"))
         split = {
-            side: [ahead_of_body(side, a, b) for a, b in parts]
+            side: [ahead_of_body(side, a, b) for a, b in parts_of_arm]
             for side in ("left", "right")
         }
         layers = {}
@@ -361,6 +362,46 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
         for part in parts:
             d.polygon(part, 255)
         return im
+
+    # Each front arm part, with the parts of the other arm that are nearer the viewer.
+    nearer = {}
+    if deep:
+
+        def nearness(side, i, q):
+            """Z of the bone where it passes the picture point q."""
+            m, n = (deep[f"{side}.{k}"] for k in parts_of_arm[i])
+            run, rise = n[0] - m[0], n[1] - m[1]
+            t = (q[0] - m[0]) * run + (GROUND - q[1] - m[1]) * rise
+            t = min(1.0, max(0.0, t / (run * run + rise * rise or 1)))
+            return m[2] + (n[2] - m[2]) * t
+
+        fronts = {
+            side: [(i, o) for i, o in enumerate(outlines) if split[side][i]]
+            for side, outlines in (("left", far), ("right", near))
+        }
+        nearer = {id(o): [] for pairs in fronts.values() for _, o in pairs}
+        lead = 0
+        for (i, a), (j, b) in product(fronts["left"], fronts["right"]):
+            shared = ImageChops.darker(cover([a]), cover([b]))
+            box = shared.getbbox()
+            if box is None:
+                continue
+            wide = box[2] - box[0]
+            dots = [
+                divmod(n, wide) for n, v in enumerate(shared.crop(box).tobytes()) if v
+            ]
+            q = (
+                box[0] + sum(x for _, x in dots) / len(dots),
+                box[1] + sum(y for y, _ in dots) / len(dots),
+            )
+            if nearness("left", i, q) > nearness("right", j, q):
+                nearer[id(b)].append(a)
+                lead += len(dots)
+            else:
+                nearer[id(a)].append(b)
+                lead -= len(dots)
+        if lead > 0:
+            groups[-2:] = groups[:-3:-1]
 
     def hidden(q, covers):
         x, y = int(q[0]), int(q[1])
@@ -462,6 +503,9 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
         later = cover([q for _, ps, _ in groups[g + 1 :] for q in ps])
         for i, part in enumerate(parts):
             others = cover(parts[:i] + parts[i + 1 :])
+            if id(part) in nearer:
+                # The hand comes last, so its finger lines use its cover too.
+                later = cover(nearer[id(part)])
             covers = (later, others)
             if part is near[0] or part is far[0]:
                 covers += (shoulder_mask,)
