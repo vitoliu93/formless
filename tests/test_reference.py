@@ -7,6 +7,7 @@ def test_calibration_exclusions():
     a = measure("late", MARKS["late"])
     assert a["unscored"]["right.wrist"] == "missing"
     assert len(a["errors"]) == 8
+    assert not a["single_view"]["short"]
     b = measure("wind", MARKS["wind"])
     assert set(b["errors"]) == {"left.elbow", "left.wrist", "head"}
     assert b["unscored"]["right.elbow"] == "excluded"

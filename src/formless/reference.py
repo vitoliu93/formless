@@ -9,6 +9,7 @@ from urllib.request import urlopen
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .measurement import compare
+from .single_view import read
 from .stances import STANCES, WAITING, build
 from .standing import solve_contact
 
@@ -109,6 +110,7 @@ def measure(case, coords, contact=True):
         stance = solve_contact(stance, "left", "temple")
     r = compare(build(stance), marks, EXCLUDE[case])
     r["marks"] = marks
+    r["single_view"] = read(marks)
     r["left_elbow_deg"] = (
         [angle(p) for p in (marks, r["projected"])] if "left.wrist" in marks else None
     )
