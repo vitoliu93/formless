@@ -12,7 +12,7 @@ import pytest
 from formless import intent
 from formless.intent import Hand, Intent, arrange, pose
 from formless.mannequin import FLAT, solve, spin
-from formless.sound import audit, bend, gap, mix, reach
+from formless.sound import WRIST, audit, bend, cross, gap, mix, reach
 from formless.stances import STANCES, WAITING, Stance
 
 BASELINE = json.loads((Path(__file__).parent / "data/turned_baseline.json").read_text())
@@ -96,9 +96,12 @@ def check(aim, points, side):
     elif hand.place == "temple":
         assert part == "头" and 5 <= skin <= 7 and beside > 0
     elif hand.place == "cheek":
-        assert (
-            part == "头" and 5 <= skin <= 7 and out[1] < 0 and ahead > 0 and beside > 0
-        )
+        assert 45 <= -out[1] <= 85 and ahead > 0 and beside > 0
+        assert dist(p, head) <= 90
+        assert points[f"{side}.elbow"][1] < points[f"{side}.shoulder"][1]
+        arm = (points[f"{side}.{k}"] for k in ("elbow", "wrist", "hand"))
+        assert bend(*arm) <= WRIST
+        assert cross(points) == []
     elif hand.place == "hip":
         assert part == "躯干" and 4 <= skin <= 8
         assert pelvis[1] <= p[1] <= points["waist"][1]
@@ -276,6 +279,7 @@ def test_a_body_that_falls_over_is_refused():
 
 def test_pose_turns_the_arranged_figure():
     aim = Intent(STAND, Hand("hip"), Hand("cheek"), look=40, view=50, twist=5)
+    solved(aim)
     assert pose(aim) == spin(arrange(aim), -50)
     assert arrange(aim).depth.turn == (90, 85)
     assert arrange(aim).depth.head == 90
@@ -289,10 +293,37 @@ def test_another_build(place):
     points = solve(stance, build)
     assert audit(points, build) == []
     assert pose(aim, build) == spin(stance, -35, build)
-    if place in ("brow", "cheek"):
+    if place == "brow":
         assert dist(palm(points, "left"), points["head"]) == pytest.approx(
             hypot(60, 40) + 6, abs=1
         )
+    if place == "cheek":
+        check(aim, points, "left")
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize(
+    ("joint", "above", "held"),
+    [
+        ("head", 43, False),
+        ("head", 47, True),
+        ("head", 83, True),
+        ("head", 87, False),
+        ("elbow", -2, True),
+        ("elbow", 2, False),
+    ],
+)
+def test_a_cheek_hand_holds_the_jaw_from_below(side, joint, above, held):
+    """The head is `above` the palm, or the elbow is `above` the shoulder."""
+    hand = Hand("cheek")
+    stance = arrange(Intent(STAND, **two(side, hand)))
+    points = solve(stance)
+    name, base = "head", palm(points, side)
+    if joint == "elbow":
+        name, base = f"{side}.elbow", points[f"{side}.shoulder"]
+    x, _, z = points[name]
+    points[name] = (x, base[1] + above, z)
+    assert intent.fits(stance, points, side, hand, FLAT) == held
 
 
 def test_the_module_knows_no_figure_and_solves_nothing_at_import():

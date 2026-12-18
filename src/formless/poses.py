@@ -23,7 +23,7 @@ POSES: dict[str, Intent] = {
         Stance(
             530,
             ((-12, 4), (2, 4)),
-            (6, -2, -26, -50),
+            (4, -2, -14, -32),
             8,
             0,
             ((0, -40, -40), (0, -40, -40)),
@@ -31,8 +31,9 @@ POSES: dict[str, Intent] = {
         ),
         left=Hand("cheek"),
         right=Hand("elbow"),
-        look=40,
+        look=50,
         view=45,
+        twist=20,
     ),
     "wave": Intent(
         Stance(

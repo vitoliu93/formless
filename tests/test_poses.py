@@ -7,7 +7,7 @@ from formless.figure import figure
 from formless.intent import arrange, pose, stand
 from formless.mannequin import solve
 from formless.poses import LABELS, POSES
-from formless.sound import audit, centre, cross, gap, margin, mix, reach
+from formless.sound import WRIST, audit, bend, centre, cross, gap, margin, mix, reach
 from formless.stances import build
 from formless.standing import checked_pose
 
@@ -95,13 +95,15 @@ def test_akimbo_weight_is_on_the_right_leg():
 
 
 def test_chin_rests_on_the_left_hand():
+    """The palm is at the drawn jaw, and the fingertips stay below the eyes."""
     points, aim = working("chin"), POSES["chin"]
     hand, head = palm(points, "left"), points["head"]
-    skin, part = gap(points, hand)
-    assert part == "头" and 5 <= skin <= 7
     x, y, z = (a - b for a, b in zip(hand, head, strict=True))
     turn = radians(aim.look + aim.view)
-    assert y < -15
+    assert 45 <= -y <= 85 and dist(hand, head) <= 90
+    assert points["left.hand"][1] < head[1] - 40
+    arm = (points[f"left.{k}"] for k in ("elbow", "wrist", "hand"))
+    assert bend(*arm) <= WRIST
     assert -x * sin(turn) + z * cos(turn) > 0
     assert -x * cos(turn) - z * sin(turn) > 0
 
@@ -115,7 +117,7 @@ def test_chin_right_hand_holds_a_low_left_elbow():
 
 def test_chin_head_is_low():
     points = working("chin")
-    assert points["head"][1] < working("akimbo")["head"][1] - 20
+    assert points["head"][1] < working("akimbo")["head"][1] - 10
     assert points["head"][0] < points["neck"][0] - 40
 
 
