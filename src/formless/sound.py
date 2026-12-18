@@ -98,6 +98,61 @@ def margin(points) -> float:
     )
 
 
+ARM_BONES = (
+    ("上臂", "shoulder", "elbow", 12),
+    ("前臂", "elbow", "wrist", 9),
+    ("手", "wrist", "hand", 5),
+)
+LEG_BONES = (("大腿", "hip", "knee", 26), ("小腿", "knee", "ankle", 16))
+OVERLAP = 0.6
+"""Two bones pass through each other below this share of their summed radii."""
+
+
+def span(a, b, c, d) -> float:
+    """Shortest distance between the segments ab and cd."""
+    best = min(reach(a, c, d), reach(b, c, d), reach(c, a, b), reach(d, a, b))
+    u = [q - p for p, q in zip(a, b, strict=True)]
+    v = [q - p for p, q in zip(c, d, strict=True)]
+    w = [q - p for p, q in zip(c, a, strict=True)]
+    uu, uv, vv, uw, vw = (
+        sum(x * y for x, y in zip(m, n, strict=True))
+        for m, n in ((u, u), (u, v), (v, v), (u, w), (v, w))
+    )
+    # Endpoints cover every case except two inner points; parallels have none alone.
+    denom = uu * vv - uv * uv
+    if denom > 1e-9 * uu * vv:
+        s, t = (uv * vw - vv * uw) / denom, (uu * vw - uv * uw) / denom
+        if 0 <= s <= 1 and 0 <= t <= 1:
+            best = min(best, dist(mix(a, b, s), mix(c, d, t)))
+    return best
+
+
+def cross(points, build: Build = FLAT) -> list[str]:
+    """Return which arm bones pass through the other arm or through a leg."""
+
+    def bones(side, label, table):
+        return [
+            (label + name, points[f"{side}.{a}"], points[f"{side}.{b}"], radius)
+            for name, a, b, radius in table
+        ]
+
+    sides = (("left", "左"), ("right", "右"))
+    left, right = (bones(*side, ARM_BONES) for side in sides)
+    legs = [bone for side in sides for bone in bones(*side, LEG_BONES)]
+    # The bone nearer the hand is named first; on a tie the left one is.
+    pairs = [
+        (a, b) if i >= j else (b, a)
+        for i, a in enumerate(left)
+        for j, b in enumerate(right)
+    ]
+    pairs += itertools.product(left + right, legs)
+    return [
+        f"{name}穿过{other}"
+        for (name, a, b, r), (other, c, d, s) in pairs
+        if span(a, b, c, d) < OVERLAP * (r + s)
+    ]
+
+
 def audit(points, build: Build = FLAT, skin=4) -> list[str]:
     """Return what is wrong. An empty list means the figure is plausible."""
     found = []
