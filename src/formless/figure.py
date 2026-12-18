@@ -273,12 +273,14 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
 
     loose = slack(deep) if deep else 0.0
     breeze = wind * (1 - loose)
+    # Hair stays along the back until it is nearly straight down, then comes forward.
+    hangs = loose > 0.8
 
     def off_back(i):
         def push(q):
             edge = back(q[1])
             if edge is not None and q[0] < edge + 5 * (i - 3):
-                pull = 0.3 * (1 - loose)
+                pull = 0.0 if hangs else 0.3
                 return q[0] + pull * (edge + 5 * (i - 3) - q[0]), q[1]
             return q
 
@@ -364,7 +366,6 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
             layers[side] = (back, fore, seams if split[side][2] else [])
         cap_locks, tail_locks = locks[:4], locks[4:]
         tail = hair[1:]
-        hangs = loose > 0.5
         groups = [
             (0.5, layers["left"][0] + layers["right"][0], []),
             (0.55, left_leg, []),

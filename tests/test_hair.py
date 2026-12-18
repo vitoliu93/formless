@@ -117,3 +117,17 @@ def test_a_flat_figure_never_asks_how_far_hair_hangs(monkeypatch, name):
     monkeypatch.setattr(drawing, "slack", fail)
     s = (STANCES | WAITING)[name]
     figure(build(s), s)
+
+
+@pytest.mark.parametrize("lean", [45, 55, 58, 61, 67])
+def test_hair_is_along_the_back_or_straight_down_but_never_across_the_body(locks, lean):
+    upright = replace(UPRIGHT["akimbo"], arms=((-5, -20, -20),) * 2)
+    bent = replace(upright, spine=(8 - lean, -lean, -lean - 3, 10 - lean), pitch=-20)
+    paths, _ = locks(bent)
+    loose = slack(solve(bent))
+    steep = max(off_vertical(path) for path in paths)
+    if loose > 0.8:
+        assert steep < 30
+    else:
+        chest = solve(bent)["chest"][0]
+        assert all(path[-1][0] > chest for path in paths)
