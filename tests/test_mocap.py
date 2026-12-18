@@ -104,4 +104,7 @@ def test_captured_bones_keep_their_length():
         )
     report = run()
     assert report["frames"] == 1602
-    assert not report["models"]["rig3d"]["ratios"]["thigh"]["pass"]
+    rig = report["models"]["rig3d"]["ratios"]
+    assert [k for k, v in rig.items() if not v["pass"]] == ["躯干/腿"]
+    flat = report["models"]["二维预设"]["ratios"]
+    assert all(not v["pass"] for v in flat.values())

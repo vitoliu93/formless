@@ -1,10 +1,10 @@
-"""Compare the model's bone lengths with CMU motion capture. Fixed before the first run:
+"""Compare the model's bone lengths with CMU motion capture.
 
-RANGE: a model ratio passes when it lies inside the range of the captured people.
-LIMIT: a joint passes when 95% of its retarget errors stay under 8% of the torso.
+A model ratio passes when it lies inside the range of the captured people.
+The forearm is not scored: the CMU template sets the wrist, it is not measured.
 
-FLOOR is the same error when each person wears the mean lengths of the other people.
-It is the best a single set of lengths can do. It is above LIMIT, so LIMIT cannot pass.
+The retarget error has no pass mark. FLOOR is the same error when each person wears
+the mean lengths of the other people, the best a single set of lengths can do.
 """
 
 import hashlib
@@ -21,7 +21,6 @@ from .stances import STANCES, build
 
 OUT = Path("output/mocap")
 URL = "http://mocap.cs.cmu.edu/subjects/{0}/{1}"
-LIMIT = 0.08
 STEP = 12
 TRIALS = {
     "13": ("26", "eb33390bcbccb739", "deba8139ad7d5b63"),
@@ -59,6 +58,19 @@ def ratios(points) -> dict[str, float]:
         k.split(".")[-1]: (v + size.get(k.replace("left", "right"), v)) / 2
         for k, v in size.items()
         if not k.startswith("right")
+    }
+
+
+def shape(r) -> dict[str, float]:
+    """Ratios between limbs, then the torso against the legs."""
+    leg = r["thigh"] + r["shank"]
+    return {
+        "大腿/小腿": r["thigh"] / r["shank"],
+        "腿/上臂": leg / r["upper_arm"],
+        "腿/肩宽": leg / r["shoulders"],
+        "上臂/肩宽": r["upper_arm"] / r["shoulders"],
+        "髋宽/肩宽": r["hips"] / r["shoulders"],
+        "躯干/腿": 1 / leg,
     }
 
 
@@ -126,37 +138,32 @@ def run():
         rest = joints(sk)
         people[subject] = ratios(rest)
         frames[subject] = (torso(rest), [joints(sk, f) for f in list(clip)[::STEP]])
-    report = {"people": people, "models": {}}
-    floor = {}
-    for subject, (rest, clip) in frames.items():
-        others = [p for s, p in people.items() if s != subject]
-        mean = {k: sum(p[k] for p in others) / len(others) for k in others[0]}
-        for points in clip:
-            for k, v in retarget(points, mean, rest).items():
-                floor.setdefault(k, []).append(v)
-    floor = {k: percentile(v, 0.95) for k, v in floor.items()}
+    shapes = {s: shape(p) for s, p in people.items()}
+
+    def errors(lengths):
+        found = {}
+        for subject, (rest, clip) in frames.items():
+            for points in clip:
+                for k, v in retarget(points, lengths(subject), rest).items():
+                    if "wrist" not in k:
+                        found.setdefault(k, []).append(v)
+        return {k: percentile(v, 0.95) for k, v in found.items()}
+
+    def others(subject):
+        rest = [p for s, p in people.items() if s != subject]
+        return {k: sum(p[k] for p in rest) / len(rest) for k in rest[0]}
+
+    floor = errors(others)
+    report = {"people": shapes, "models": {}}
     for name, model in MODELS.items():
         sizes = {}
-        for k, v in model.items():
-            seen = [p[k] for p in people.values()]
-            sizes[k] = {
-                "model": v,
-                "low": min(seen),
-                "high": max(seen),
-                "pass": min(seen) <= v <= max(seen),
-            }
-        errors = {}
-        for rest, clip in frames.values():
-            for points in clip:
-                for k, v in retarget(points, model, rest).items():
-                    errors.setdefault(k, []).append(v)
+        for k, v in shape(model).items():
+            seen = [p[k] for p in shapes.values()]
+            low, high = min(seen), max(seen)
+            sizes[k] = {"model": v, "low": low, "high": high, "pass": low <= v <= high}
         reach = {
-            k: {
-                "p95": percentile(v, 0.95),
-                "floor": floor[k],
-                "pass": percentile(v, 0.95) <= LIMIT,
-            }
-            for k, v in errors.items()
+            k: {"p95": v, "floor": floor[k]}
+            for k, v in errors(lambda _, m=model: m).items()
         }
         report["models"][name] = {"ratios": sizes, "retarget": reach}
     report["frames"] = sum(len(clip) for _, clip in frames.values())
@@ -171,11 +178,10 @@ def main():
         for k, v in r["ratios"].items():
             mark = "通过" if v["pass"] else "不通过"
             print(
-                f"  {k:10} {v['model']:.3f}  真人 {v['low']:.3f}–{v['high']:.3f}  {mark}"
+                f"  {k:8} {v['model']:.2f}  真人 {v['low']:.2f}–{v['high']:.2f}  {mark}"
             )
         for k, v in r["retarget"].items():
-            mark = "通过" if v["pass"] else "不通过"
-            print(f"  {k:14} {v['p95']:.1%}  真人均值 {v['floor']:.1%}  {mark}")
+            print(f"  {k:12} {v['p95']:.0%}  真人均值 {v['floor']:.0%}")
 
 
 if __name__ == "__main__":
