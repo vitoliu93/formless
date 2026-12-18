@@ -16,6 +16,7 @@ from math import (
 )
 from pathlib import Path
 
+from .mannequin import FLAT
 from .stances import Stance, build
 
 
@@ -88,8 +89,9 @@ def solve_contact(s: Stance, side: str, target: str) -> Stance:
     other = p.right if side == "left" else p.left
     if target == "temple":
         a = radians(s.pitch)
-        x = p.head[0] - 57 * cos(a) + 38 * sin(a)
-        y = p.head[1] - 57 * sin(a) - 38 * cos(a)
+        out, up = FLAT.temple
+        x = p.head[0] - out * cos(a) + up * sin(a)
+        y = p.head[1] - out * sin(a) - up * cos(a)
     elif target in ("wrist", "elbow"):
         x, y = getattr(other, target)
     else:

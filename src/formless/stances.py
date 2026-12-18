@@ -1,9 +1,9 @@
 """Angles in degrees: limbs start downward, spine upward, positive moves right."""
 
 from dataclasses import dataclass
-from math import cos, radians, sin, sqrt
 
-from .pose import Pose, Side, between
+from .mannequin import solve
+from .pose import Pose, Side
 
 GROUND = 1319
 
@@ -51,36 +51,26 @@ STANCES = {
 }
 
 
-def move(origin, length, angle, up=False):
-    a = radians(angle)
-    return origin[0] + length * sin(a), origin[1] + (-1 if up else 1) * length * cos(a)
-
-
 def build(s: Stance) -> Pose:
-    heights = [
-        GROUND - 60 - 318 * cos(radians(a)) - 286 * cos(radians(b)) for a, b in s.legs
+    """The front view of the figure in space. Nothing is lost while it has no depth."""
+    points = solve(s)
+
+    def flat(name):
+        x, y, _ = points[name]
+        return x, GROUND - y
+
+    sides = [
+        Side(*(flat(f"{side}.{f}") for f in Side.__dataclass_fields__))
+        for side in ("left", "right")
     ]
-    if abs(heights[0] - heights[1]) > 114:
-        raise ValueError("Hip height difference exceeds pelvis width")
-    dx = sqrt(114**2 - (heights[0] - heights[1]) ** 2) / 2
-    hips = [(s.hip_x - dx, heights[0]), (s.hip_x + dx, heights[1])]
-    waist = move(between(*hips), 108, s.spine[0], True)
-    chest = move(waist, 188, s.spine[1], True)
-    neck = move(chest, 57, s.spine[2], True)
-    head = move(neck, 105, s.spine[3], True)
-    sides = []
-    for i, hip in enumerate(hips):
-        shoulder = move(chest, (-84, 84)[i], 90 - s.shoulders)
-        a, b, c = s.arms[i]
-        elbow = move(shoulder, 160, a)
-        wrist = move(elbow, 145, b)
-        hand = move(wrist, 62, c)
-        knee = move(hip, 318, s.legs[i][0])
-        ankle = move(knee, 286, s.legs[i][1])
-        heel = (ankle[0] + 32, GROUND)
-        toe = (ankle[0] - 94, GROUND)
-        sides.append(Side(shoulder, elbow, wrist, hand, hip, knee, ankle, heel, toe))
-    return Pose((1000, 1460), head, neck, waist, *sides, "both", s.lead, s.pitch)
+    return Pose(
+        (1000, 1460),
+        *map(flat, ("head", "neck", "waist")),
+        *sides,
+        "both",
+        s.lead,
+        s.pitch,
+    )
 
 
 WAITING = {
