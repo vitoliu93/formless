@@ -6,6 +6,7 @@ from random import Random
 from PIL import Image, ImageChops, ImageDraw
 
 from .anatomy import add, arm, forward, grip, leg, normals, smooth, unit
+from .mannequin import FLAT, solve
 from .pose import Pose, between
 from .replay import Recording
 from .stances import GROUND, Stance
@@ -66,19 +67,20 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
 
     def shoe(side):
         a = side.ankle
+        r = (a[0] - side.toe[0]) / abs(FLAT.toe[0]) if s.depth else 1
         foot = [
             (a[0] + 13, a[1] - 8),
             (a[0] + 19, GROUND - 37),
-            (side.heel[0] - 6, GROUND - 22),
-            (side.heel[0] - 6, GROUND),
-            (a[0] - 4, GROUND),
-            (a[0] - 22, GROUND - 5),
-            (a[0] - 49, GROUND),
-            (side.toe[0] + 8, GROUND),
+            (side.heel[0] - 6 * r, GROUND - 22),
+            (side.heel[0] - 6 * r, GROUND),
+            (a[0] - 4 * r, GROUND),
+            (a[0] - 22 * r, GROUND - 5),
+            (a[0] - 49 * r, GROUND),
+            (side.toe[0] + 8 * r, GROUND),
             (side.toe[0], GROUND - 9),
-            (side.toe[0] + 8, GROUND - 19),
-            (side.toe[0] + 35, GROUND - 22),
-            (side.toe[0] + 53, GROUND - 30),
+            (side.toe[0] + 8 * r, GROUND - 19),
+            (side.toe[0] + 35 * r, GROUND - 22),
+            (side.toe[0] + 53 * r, GROUND - 30),
             (a[0] - 12, a[1] + 2),
         ]
         return [(x, min(y, GROUND)) for x, y in smooth(foot, n=4)]
@@ -89,19 +91,32 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
     up = unit(w, c)
     v = unit(w, pe)
     rib = between(c, w, 0.55)
+    deep = solve(s) if s.depth else None
+
+    def seen(a, b, full):
+        """Width left when the body turns: its depth is 0.62 of its width."""
+        if not deep:
+            return 1.0
+        r = min(1.0, hypot(b[0] - a[0], b[1] - a[1]) / full)
+        return (r * r + 0.62**2 * (1 - r * r)) ** 0.5
+
+    ks = seen(p.left.shoulder, p.right.shoulder, 2 * FLAT.shoulder)
+    kh = seen(p.left.hip, p.right.hip, FLAT.pelvis)
     turn = max(0.0, min(1.0, (p.left.elbow[0] - p.left.shoulder[0]) / 100))
     front = between(p.left.shoulder, c, 0.57 * turn)
     half = [
-        lambda k, o: add(c, (25 * k * (1 - 0.6 * turn if k < 0 else 1), u), (46, up)),
+        lambda k, o: add(
+            c, (25 * ks * k * (1 - 0.6 * turn if k < 0 else 1), u), (46, up)
+        ),
         lambda k, o: add(between(c, o, 0.5), (3 * k, u), (23, up)),
         lambda k, o: add(o, (2 * k, u), (17, up)),
-        lambda k, o: add(o, (17 * k, u), (-5, up)),
-        lambda k, o: add(o, (13 * k, u), (-34, up)),
-        lambda k, o: add(rib, (72 * k + (16 * turn if k < 0 else 0), u)),
-        lambda k, o: add(w, (59 * k, uh)),
-        lambda k, o: add(p.side("left" if k < 0 else "right").hip, (36 * k, uh)),
+        lambda k, o: add(o, (17 * ks * k, u), (-5, up)),
+        lambda k, o: add(o, (13 * ks * k, u), (-34, up)),
+        lambda k, o: add(rib, (ks * (72 * k + (16 * turn if k < 0 else 0)), u)),
+        lambda k, o: add(w, (59 * kh * k, uh)),
+        lambda k, o: add(p.side("left" if k < 0 else "right").hip, (36 * kh * k, uh)),
         lambda k, o: add(
-            p.side("left" if k < 0 else "right").hip, (22 * k, uh), (45, v)
+            p.side("left" if k < 0 else "right").hip, (22 * kh * k, uh), (45, v)
         ),
     ]
     torso = smooth(
@@ -118,7 +133,7 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
         return between(side.hip, side.knee, min(1.0, max(0.0, t)))[0]
 
     xs = [thigh_x(p.left), thigh_x(p.right)]
-    xl, xr = min(xs) - 50 + 14 * wind, max(xs) + 46 + 105 * wind
+    xl, xr = min(xs) - 50 * kh + 14 * wind, max(xs) + 46 * kh + 105 * wind
     phase = rng.uniform(0, 2 * pi)
     hem = [
         (
@@ -129,12 +144,12 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
         )
         for t in (i / 10 for i in range(11))
     ]
-    right_hip = add(p.right.hip, (40 + 22 * wind, uh))
+    right_hip = add(p.right.hip, (40 * kh + 22 * wind, uh))
     skirt = smooth(
-        [add(w, (-44, uh)), add(p.left.hip, (-41, uh))]
+        [add(w, (-44 * kh, uh)), add(p.left.hip, (-41 * kh, uh))]
         + hem
         + [add(between(right_hip, hem[-1]), (26 * wind, (1, 0))), right_hip]
-        + [add(w, (44, uh))]
+        + [add(w, (44 * kh, uh))]
     )
     folds = [
         smooth(
@@ -143,7 +158,7 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
         )
         for i, h in enumerate(hem)
         if i % 3 == 1
-        for top in [add(w, (44 * (i / 5 - 1), uh))]
+        for top in [add(w, (44 * kh * (i / 5 - 1), uh))]
     ]
 
     tilt = radians(s.pitch)
@@ -252,6 +267,44 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
         (0.7, over, far_seams if over else []),
         (0.85, near if near_top else [], near_seams if near_top else []),
     ]
+
+    if deep:
+
+        def ahead_of_body(side, a, b):
+            """Is this arm part nearer the viewer than the spine beside it?"""
+            _x, y, z = (
+                (m + n) / 2 for m, n in zip(deep[f"{side}.{a}"], deep[f"{side}.{b}"])
+            )
+            spine = min(
+                (deep[k] for k in ("pelvis", "waist", "chest", "neck")),
+                key=lambda q: abs(q[1] - y),
+            )
+            return z > spine[2]
+
+        parts = (("shoulder", "elbow"), ("elbow", "wrist"), ("wrist", "hand"))
+        split = {
+            side: [ahead_of_body(side, a, b) for a, b in parts]
+            for side in ("left", "right")
+        }
+        layers = {}
+        for side, outlines, seams in (
+            ("left", far, far_seams),
+            ("right", near, near_seams),
+        ):
+            back = [
+                o for o, front in zip(outlines, split[side], strict=True) if not front
+            ]
+            fore = [o for o, front in zip(outlines, split[side], strict=True) if front]
+            layers[side] = (back, fore, seams if split[side][2] else [])
+        groups = [
+            (0.5, layers["left"][0] + layers["right"][0], []),
+            (0.55, left_leg, []),
+            (0.9, right_leg, []),
+            (0.8, [torso, neck, skirt], folds),
+            (0.68, [profile, *hair], locks),
+            (0.7, layers["left"][1], layers["left"][2]),
+            (0.85, layers["right"][1], layers["right"][2]),
+        ]
 
     mask = Image.new("L", (SIZE[0] * S, SIZE[1] * S), 0)
     pen = ImageDraw.Draw(mask)

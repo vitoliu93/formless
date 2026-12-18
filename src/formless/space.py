@@ -86,31 +86,71 @@ def settle(name, stance):
     return stance
 
 
-def profile(stance, twist=12, view=35):
+def free(stance, side, step, limit=40):
+    """Move a hand along `step` until its forearm no longer passes through the body."""
+    label = {"left": "左", "right": "右"}[side]
+    for _ in range(limit):
+        points = solve(stance)
+        if not any(
+            found.startswith(label) and "穿过" in found for found in audit(points)
+        ):
+            return stance
+        target = tuple(p + d for p, d in zip(points[f"{side}.hand"], step, strict=True))
+        stance = near(stance, side, target, tuple(3 * d for d in step))
+    raise ValueError(f"{side} 手臂无法移出身体")
+
+
+def off(points, name, shift):
+    return tuple(p + d for p, d in zip(points[name], shift, strict=True))
+
+
+def profile(name, stance, twist=12, view=35):
     """Read the flat drawing as a side view, then turn the figure toward the viewer.
 
     The flat stance already bends its knees and leans its spine toward picture left.
-    So the picture plane is the figure's own fore-and-aft plane. The pelvis and the
-    shoulders go across it. `twist` leaves the shoulders a little open to the viewer.
+    So the picture plane is the figure's own fore-and-aft plane: front is -X, the
+    `right` side is +Z. The pelvis and the shoulders go across it. `twist` leaves the
+    shoulders a little open to the viewer.
     """
     stance = replace(stance, depth=Depth(turn=(90, 90 - twist)))
     points = solve(stance)
-    reach = hypot(*FLAT.temple) + SKIN
-    hx, hy, hz = points["head"]
-    eyes = (hx - 0.80 * reach, hy + 0.36 * reach, hz - 0.48 * reach)
-    stance = near(stance, "left", eyes, (-40, 0, -40))
-    for side in ("left", "right"):
-        stance = clear(stance, side)
+    grip = ARM + SKIN
+    if name == "wind":
+        reach = hypot(*FLAT.temple) + SKIN
+        eyes = off(points, "head", (-0.80 * reach, 0.36 * reach, -0.48 * reach))
+        stance = near(stance, "left", eyes, (-40, 0, -40))
+    elif name == "quiet":
+        x, y, _ = points["left.hand"]
+        stance = near(stance, "left", (x, y, -12), (-20, 0, -60))
+        stance = free(stance, "left", (-6, 0, 0))
+        wrist = off(solve(stance), "left.wrist", (-grip, 0, 14))
+        stance = near(stance, "right", wrist, (-20, 0, 60))
+    elif name == "looking":
+        x, y, _ = points["right.hand"]
+        stance = near(stance, "right", (x, y, 12), (30, 0, 60))
+        stance = free(stance, "right", (6, 0, 0))
+        wrist = off(solve(stance), "right.wrist", (grip, 0, -14))
+        stance = near(stance, "left", wrist, (30, 0, -60))
+    elif name == "late":
+        hold = mix(points["left.shoulder"], points["left.elbow"], 0.75)
+        target = (hold[0] - grip, hold[1], hold[2] + 10)
+        stance = near(stance, "right", target, (-80, -20, 30))
+        hold = mix(points["right.shoulder"], points["right.elbow"], 0.7)
+        target = (hold[0] - 2 * grip, hold[1], hold[2] - 10)
+        stance = near(stance, "left", target, (-120, -20, -30))
+    back = name == "looking"
+    for side, out in (("left", -3), ("right", 3)):
+        stance = free(stance, side, (4 if back else -6, 0, out))
     return spin(stance, -view)
 
 
-TURNED = {"wind": profile(STANCES["wind"])}
+TURNED = {name: profile(name, stance) for name, stance in (STANCES | WAITING).items()}
 SPACE = {name: settle(name, stance) for name, stance in (STANCES | WAITING).items()}
 
 if __name__ == "__main__":
     from .sound import margin
 
-    for name, stance in (SPACE | {"wind 斜侧": TURNED["wind"]}).items():
+    for name, stance in (SPACE | {k + " 斜侧": s for k, s in TURNED.items()}).items():
         points = solve(stance)
         hands = {
             side: round(gap(points, points[f"{side}.hand"])[0])

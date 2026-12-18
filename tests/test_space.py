@@ -3,13 +3,15 @@ from dataclasses import asdict, replace
 from math import dist, hypot
 
 import pytest
+from PIL import ImageFilter
 
+from formless.figure import figure
 from formless.mannequin import Depth, aim, solve, spin
 from formless.mannequin_views import camera
 from formless.sound import audit, gap, margin
 from formless.space import SPACE, TURNED
-from formless.stances import STANCES, WAITING
-from formless.standing import load_stance
+from formless.stances import STANCES, WAITING, build
+from formless.standing import checked_pose, load_stance, solve_contact
 
 FLAT_FAULTS = {
     "waiting": [],
@@ -106,7 +108,44 @@ def test_turned_wind_is_a_solid_figure():
     assert audit(turned) == []
     assert gap(turned, turned["left.hand"]) == (pytest.approx(6), "头")
     assert thick(flat) == 0
-    assert thick(turned) > 190 > 100 > thick(settled)
+    assert thick(turned) > 190
+    assert thick(settled) < 100
     for key in ("head", "pelvis", "left.knee", "right.ankle"):
         shift = hypot(turned[key][0] - flat[key][0], turned[key][1] - flat[key][1])
         assert shift < 80, key
+
+
+@pytest.mark.parametrize("name", TURNED)
+def test_every_turned_figure_is_plausible_and_draws(name):
+    stance = TURNED[name]
+    pose = checked_pose(stance)
+    assert audit(solve(stance)) == []
+    mask, recording = figure(pose, stance)
+    assert mask.getextrema() == (0, 255)
+    assert recording.strokes
+    near = mask.filter(ImageFilter.MaxFilter(9)).load()
+    assert all(near[int(q.x), int(q.y)] for s in recording.strokes for q in s.samples)
+
+
+def test_turned_body_is_drawn_narrower():
+    def width(stance):
+        pose = build(stance)
+        box = figure(pose, stance)[0].crop((0, 600, 2000, 1100)).getbbox()
+        return box[2] - box[0]
+
+    assert width(TURNED["waiting"]) < 0.85 * width(STANCES["waiting"])
+
+
+def test_hands_behind_the_back_are_drawn_behind_the_body():
+    stance = TURNED["looking"]
+    points = solve(stance)
+    assert points["left.hand"][2] < points["pelvis"][2]
+    assert points["right.hand"][2] < points["pelvis"][2]
+
+
+def test_a_stance_with_depth_is_checked_in_space():
+    through = replace(WAITING["late"], depth=Depth())
+    with pytest.raises(ValueError, match="穿过躯干"):
+        checked_pose(through)
+    with pytest.raises(ValueError, match="暂不支持"):
+        solve_contact(TURNED["wind"], "left", "temple")

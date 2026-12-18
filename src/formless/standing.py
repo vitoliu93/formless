@@ -16,7 +16,8 @@ from math import (
 )
 from pathlib import Path
 
-from .mannequin import FLAT, Depth
+from .mannequin import FLAT, Depth, solve
+from .sound import audit
 from .stances import Stance, build
 
 
@@ -66,21 +67,26 @@ def checked_pose(s: Stance):
     if s.lead not in ("left", "right", None):
         raise ValueError("lead 只能是 left、right 或 null")
     for angle in s.spine:
-        check("spine", angle, -60, 60)
+        check("spine", angle, -180 if s.depth else -60, 180 if s.depth else 60)
     for name, (a, b), (upper, fore, hand) in zip(
         ("left", "right"), s.legs, s.arms, strict=True
     ):
+        for angle in (upper, fore, hand):
+            check(f"{name} 手臂", angle, -180, 180)
+        if s.depth:
+            continue
         check(f"{name} 大腿", a, -60, 60)
         check(f"{name} 小腿", b, -60, 60)
         check(f"{name} 膝关节", b - a, -5, 90)
-        for angle in (upper, fore, hand):
-            check(f"{name} 手臂", angle, -180, 180)
         check(f"{name} 肘关节", abs(remainder(fore - upper, 360)), 0, 155)
         check(f"{name} 腕关节", abs(remainder(hand - fore, 360)), 0, 80)
     p = build(s)
-    if p.right.knee[0] <= p.left.knee[0] or p.right.ankle[0] <= p.left.ankle[0]:
+    if s.depth:
+        if found := audit(solve(s)):
+            raise ValueError("、".join(found))
+    elif p.right.knee[0] <= p.left.knee[0] or p.right.ankle[0] <= p.left.ankle[0]:
         raise ValueError("当前站姿不支持双腿交叉")
-    if not p.projection()[1]:
+    elif not p.projection()[1]:
         raise ValueError("重心投影超出双脚支撑范围")
     if not 100 <= p.head[0] <= 900 or p.head[1] < 100:
         raise ValueError("头部超出画布")
@@ -93,6 +99,8 @@ def checked_pose(s: Stance):
 
 def solve_contact(s: Stance, side: str, target: str) -> Stance:
     """Solve two circles at the elbow. Keep hand direction and the closest bend."""
+    if s.depth:
+        raise ValueError("带深度的站姿暂不支持 --reach")
     p = checked_pose(s)
     arm = p.side(side)
     other = p.right if side == "left" else p.left

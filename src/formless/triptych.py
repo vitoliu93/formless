@@ -10,6 +10,7 @@ from .mannequin import FLAT
 from .pose import between
 from .pose_study import CJK, INK, JADE, PAPER, RED, Sheet, font, pt, report
 from .replay import Recording
+from .space import TURNED
 from .stances import GROUND, STANCES, WAITING
 from .standing import checked_pose, load_stance, solve_contact
 from .stroke import Sample, Stroke, draw
@@ -199,6 +200,11 @@ def main():
     parser.add_argument("--out", type=Path)
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--waiting", action="store_true")
+    parser.add_argument(
+        "--flat",
+        action="store_true",
+        help="Draw the old flat presets, not the figures in space",
+    )
     source.add_argument(
         "--stance", type=Path, help="Render one edited *-stance.json file"
     )
@@ -215,6 +221,8 @@ def main():
     if args.reach and not args.stance:
         parser.error("--reach 需要 --stance")
     presets = WAITING if args.waiting else STANCES
+    if not args.flat:
+        presets = {key: TURNED[key] for key in presets}
     name = "waiting" if args.waiting else "stances"
     try:
         if args.stance:
