@@ -1,0 +1,56 @@
+"""Arms that meet: how far they are apart, and how to fold them."""
+
+import itertools
+from dataclasses import replace
+from math import hypot
+
+from .mannequin import heading, solve
+from .sound import audit, mix, reach
+
+SKIN = 6
+ARM = 20
+
+
+def apart(points, side):
+    """How far the palm and the forearm of one arm are from the other arm."""
+    other = "right" if side == "left" else "left"
+    upper = (points[f"{other}.shoulder"], points[f"{other}.elbow"])
+    fore = (points[f"{other}.elbow"], points[f"{other}.wrist"])
+    palm = mix(points[f"{side}.wrist"], points[f"{side}.hand"], 0.5)
+    mine = [
+        mix(points[f"{side}.elbow"], points[f"{side}.wrist"], i / 8) for i in range(9)
+    ]
+    return reach(palm, *upper), min(reach(q, *fore) for q in mine)
+
+
+def tuck(stance, side, grip=ARM + 2, room=ARM - 4):
+    """Fold one forearm so that its palm lies on the other upper arm.
+
+    The upper arm stays. Of the forearm directions that work, take the one nearest
+    the present one. The wrist is straight, so the hand lies across the arm it holds.
+    """
+    i = ("left", "right").index(side)
+    points = solve(stance)
+    now = tuple(
+        w - e
+        for w, e in zip(points[f"{side}.wrist"], points[f"{side}.elbow"], strict=True)
+    )
+    limb, lean = heading((0, 0, 0), now)
+    turns = sorted(
+        itertools.product(range(-64, 65, 4), range(-64, 65, 4)),
+        key=lambda pair: hypot(*pair),
+    )
+    for da, dt in turns:
+        if abs(lean + dt) > 88:
+            continue
+        arms, leans = list(stance.arms), list(stance.depth.arms)
+        arms[i] = (arms[i][0], limb + da, limb + da)
+        leans[i] = (leans[i][0], lean + dt, lean + dt)
+        tried = replace(
+            stance, arms=tuple(arms), depth=replace(stance.depth, arms=tuple(leans))
+        )
+        found = solve(tried)
+        palm, clear_of = apart(found, side)
+        if abs(palm - grip) <= 2 and clear_of >= room and not audit(found):
+            return tried
+    raise ValueError(f"{side} 手放不到对侧上臂")

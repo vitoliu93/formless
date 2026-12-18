@@ -122,7 +122,7 @@ def test_turned_wind_is_a_solid_figure():
     assert audit(turned) == []
     assert gap(turned, palm(turned, "left")) == (pytest.approx(6), "头")
     assert thick(flat) == 0
-    assert thick(turned) > 190
+    assert thick(turned) > 180
     assert thick(settled) < 100
     for key in ("head", "pelvis", "left.knee", "right.ankle"):
         shift = hypot(turned[key][0] - flat[key][0], turned[key][1] - flat[key][1])

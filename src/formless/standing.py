@@ -19,7 +19,7 @@ from math import (
 from pathlib import Path
 
 from .mannequin import FLAT, Depth, aim, lay, solve
-from .sound import audit, bend
+from .sound import audit, bend, cross
 from .stances import Stance, build
 
 NECK = 90
@@ -91,7 +91,8 @@ def checked_pose(s: Stance):
     if s.depth:
         if abs(s.depth.head - s.depth.turn[1]) > NECK:
             raise ValueError(f"头相对肩的转动超过 {NECK}°")
-        if found := audit(solve(s)):
+        points = solve(s)
+        if found := audit(points) + cross(points):
             raise ValueError("、".join(found))
     elif p.right.knee[0] <= p.left.knee[0] or p.right.ankle[0] <= p.left.ankle[0]:
         raise ValueError("当前站姿不支持双腿交叉")

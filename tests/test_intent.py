@@ -110,7 +110,7 @@ def check(aim, points, side):
         bone = points[f"{joint}.shoulder"], points[f"{joint}.elbow"]
         assert 20 <= reach(p, *bone) <= 24
     elif hand.place == "knee":
-        assert 14 <= dist(p, points[f"{leg}.knee"]) <= 30
+        assert 20 <= dist(p, points[f"{leg}.knee"]) <= 32
     elif hand.place == "foot":
         bone = points[f"{leg}.ankle"], points[f"{leg}.toe"]
         assert 14 <= reach(p, *bone) <= 30

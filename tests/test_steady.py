@@ -3,13 +3,15 @@ from math import cos, dist, hypot, radians, sin
 
 import pytest
 
+from formless.intent import pose
 from formless.mannequin import FLAT, Depth, solve
 from formless.sound import audit, margin
-from formless.space import SPACE, TURNED
+from formless.space import INTENTS, SPACE
 from formless.stances import Stance
 from formless.steady import shift, steady
 
 SIDES = ("left", "right")
+TURNED = {k: pose(v) for k, v in INTENTS.items()}
 FIGURES = {f"turned {k}": s for k, s in TURNED.items()} | {
     f"space {k}": s for k, s in SPACE.items()
 }

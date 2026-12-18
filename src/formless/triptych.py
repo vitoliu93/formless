@@ -6,9 +6,11 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+from .intent import stand
 from .mannequin import FLAT
 from .pose import between
 from .pose_study import CJK, INK, JADE, PAPER, RED, Sheet, font, pt, report
+from .poses import LABELS, POSES
 from .replay import Recording
 from .space import TURNED
 from .stances import GROUND, STANCES, WAITING
@@ -200,6 +202,7 @@ def main():
     parser.add_argument("--out", type=Path)
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--waiting", action="store_true")
+    source.add_argument("--poses", action="store_true", help="Draw the new figures")
     parser.add_argument(
         "--flat",
         action="store_true",
@@ -225,6 +228,9 @@ def main():
         presets = {key: TURNED[key] for key in presets}
     name = "waiting" if args.waiting else "stances"
     try:
+        if args.poses:
+            name = "poses"
+            presets = {key: stand(intent) for key, intent in POSES.items()}
         if args.stance:
             name = "custom"
             stance = load_stance(args.stance)
@@ -258,6 +264,8 @@ def main():
         titles = (
             ("静候", "是你吗", "迟了") if args.waiting else ("等待", "眺望", "迎风")
         )
+        if args.poses:
+            titles = tuple(LABELS[key] for key in poses)
         labels = dict(zip(poses, titles, strict=True))
         export(out, "board", frames.values(), labels)
     else:

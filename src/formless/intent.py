@@ -8,10 +8,11 @@ import itertools
 from dataclasses import dataclass, replace
 from math import cos, dist, hypot, pi, radians, sin
 
+from .hands import ARM, SKIN, tuck
 from .mannequin import FLAT, Build, Depth, aim, lay, solve, spin
-from .sound import audit, bend, mix, reach
-from .space import ARM, SKIN, tuck
+from .sound import audit, bend, cross, mix, reach
 from .stances import Stance
+from .steady import steady
 
 SIDES = ("left", "right")
 LABELS = {"left": "左", "right": "右"}
@@ -141,7 +142,7 @@ def fits(stance, points, side, hand, build):
             bone = points[f"{other}.shoulder"], points[f"{other}.elbow"]
             return 20 <= reach(palm, *bone) <= 24
         case "knee":
-            return 14 <= dist(palm, points[f"{leg}.knee"]) <= 30
+            return 20 <= dist(palm, points[f"{leg}.knee"]) <= 32
         case "foot":
             bone = points[f"{leg}.ankle"], points[f"{leg}.toe"]
             return 14 <= reach(palm, *bone) <= 30
@@ -352,9 +353,24 @@ def place(stance, side, hand, back, build, met):
                 tried = free(stance, side, step, build)
             except ValueError:
                 continue
-            if not faults(solve(tried, build), side, build):
+            for _ in range(20):
+                points = solve(tried, build)
+                if not crowd(points, side, met):
+                    break
+                x, y, z = points[f"{side}.hand"]
+                goal = (x, y, z + 6 * s)
+                for _ in range(12):
+                    try:
+                        tried = aim(tried, side, goal, build, (0, 0, 18 * s))
+                        break
+                    except ValueError:
+                        goal = mix(goal, points[f"{side}.shoulder"], 0.03)
+                else:
+                    break
+            points = solve(tried, build)
+            if not faults(points, side, build) and not crowd(points, side, met):
                 return tried
-        raise ValueError("手臂无法移出身体")
+        raise ValueError("手臂无法移出身体或腿")
     try:
         tried = known(stance, side, hand, back, build)
     except ValueError:
@@ -420,7 +436,8 @@ def arrange(intent: Intent, build: Build = FLAT) -> Stance:
                 raise ValueError(
                     f"{LABELS[side]}手摆不到 {hands[side].place}：{error}"
                 ) from error
-    if found := audit(solve(stance, build), build):
+    points = solve(stance, build)
+    if found := audit(points, build) + cross(points, build):
         raise ValueError(
             f"左手 {intent.left.place}、右手 {intent.right.place} 时"
             f"这个身体摆不成：{'、'.join(found)}"
@@ -431,3 +448,12 @@ def arrange(intent: Intent, build: Build = FLAT) -> Stance:
 def pose(intent: Intent, build: Build = FLAT) -> Stance:
     """The arranged figure, turned toward the viewer."""
     return spin(arrange(intent, build), -intent.view, build)
+
+
+def stand(intent: Intent, least: float = 15.0, build: Build = FLAT) -> Stance:
+    """The figure ready to draw: posed, then moved over its feet until it is steady."""
+    stance = steady(pose(intent, build), least, build)
+    points = solve(stance, build)
+    if found := audit(points, build) + cross(points, build):
+        raise ValueError(f"站稳之后摆不成：{'、'.join(found)}")
+    return stance
