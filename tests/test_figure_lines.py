@@ -87,3 +87,23 @@ def test_no_stray_dashes_beside_the_elbow():
     ]
     assert beside
     assert min(len(stroke.samples) for stroke in beside) >= 6
+
+
+def test_the_edge_of_a_holding_hand_meets_its_forearm():
+    pose, _, strokes = drawn("chin")
+    wrist, elbow = pose.right.wrist, pose.left.elbow
+    tops = [
+        [(k.x / S, k.y / S) for k in stroke.samples]
+        for stroke in strokes
+        if dist(wrist, (stroke.samples[-1].x / S, stroke.samples[-1].y / S)) < 16
+        and all(dist(elbow, (k.x / S, k.y / S)) < 60 for k in stroke.samples)
+    ]
+    others = [
+        (k.x / S, k.y / S)
+        for stroke in strokes
+        for k in stroke.samples
+        if dist(elbow, (k.x / S, k.y / S)) >= 45
+    ]
+    assert tops
+    for top in tops:
+        assert min(dist(a, b) for a in top for b in others if b not in top) < 5
