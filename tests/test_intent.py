@@ -99,7 +99,11 @@ def check(aim, points, side):
     elif hand.place == "temple":
         assert part == "头" and 5 <= skin <= 7 and beside > 0
     elif hand.place == "cheek":
-        assert 45 <= -out[1] <= 85 and ahead > 0 and beside > 0
+        nodded = radians(aim.body.pitch)
+        face = (-sin(h), 0, cos(h))
+        nose = (face[0] * cos(nodded), sin(nodded), face[2] * cos(nodded))
+        chin = (face[0] * sin(nodded), -cos(nodded), face[2] * sin(nodded))
+        assert 45 <= dot(out, chin) <= 85 and dot(out, nose) > 0 and beside > 0
         assert dist(p, head) <= 90
         assert points[f"{side}.elbow"][1] < points[f"{side}.shoulder"][1]
         arm = (points[f"{side}.{k}"] for k in ("elbow", "wrist", "hand"))
@@ -429,3 +433,14 @@ def test_a_head_turned_too_far_from_the_shoulders_is_refused():
     with pytest.raises(ValueError, match="头相对肩的转动超过 90°"):
         arrange(Intent(STAND, look=170))
     arrange(Intent(STAND, look=120))
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_a_cheek_hand_follows_a_lifted_and_a_lowered_head(side):
+    body = replace(STAND, spine=(4, -2, -14, -32))
+    low, level, high = (
+        solved(Intent(replace(body, pitch=pitch), **two(side, Hand("cheek"))))
+        for pitch in (-25, 0, 25)
+    )
+    ahead = [palm(p, side)[0] - p["head"][0] for p in (low, level, high)]
+    assert ahead[0] > ahead[1] + 5 > ahead[2] + 10

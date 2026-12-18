@@ -105,6 +105,13 @@ def ways(stance, side):
     return (-sin(h), 0, cos(h)), (s * cos(h), 0, s * sin(h))
 
 
+def nod(stance, side):
+    """The face, this side and the chin of a head that is lifted by its pitch."""
+    face, beside = ways(stance, side)
+    c, s = cos(radians(stance.pitch)), sin(radians(stance.pitch))
+    return plus((0, s, 0), face, c), beside, plus((0, -c, 0), face, s)
+
+
 def trunk(points, p):
     """Distance from p to the line of the spine."""
     spine = [points[k] for k in ("pelvis", "waist", "chest")]
@@ -133,8 +140,9 @@ def fits(stance, points, side, hand, build):
         case "temple":
             return touches and dot(out, beside) > 0
         case "cheek":
+            face, beside, chin = nod(stance, side)
             return (
-                45 <= -out[1] <= 85
+                45 <= dot(out, chin) <= 85
                 and dot(out, face) > 0
                 and dot(out, beside) > 0
                 and points[f"{side}.elbow"][1] < points[f"{side}.shoulder"][1]
@@ -180,13 +188,13 @@ def spots(stance, points, side, hand, build):
                 n = unit(plus(plus((0, u, 0), face, f), beside, c))
                 yield plus(points["head"], n, hypot(*build.temple) + SKIN), n
         case "cheek":
-            face, beside = ways(stance, side)
+            face, beside, chin = nod(stance, side)
             wide = build.temple[0]
             for low, turn in itertools.product((0.6, 0.7, 0.8, 0.9), (20, 40, 60, 80)):
                 a, flat = radians(turn), sqrt(1 - low * low)
                 level = plus(tuple(cos(a) * c for c in face), beside, sin(a))
-                on = plus((0, -JAW * low, 0), level, wide * flat)
-                n = unit(plus((0, -low / JAW, 0), level, flat / wide))
+                on = plus(tuple(JAW * low * c for c in chin), level, wide * flat)
+                n = unit(plus(tuple(low / JAW * c for c in chin), level, flat / wide))
                 yield plus(plus(points["head"], on), n, SKIN), n
         case "hip":
             axis = unit(minus(waist, pelvis))
