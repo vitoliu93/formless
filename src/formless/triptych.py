@@ -189,7 +189,7 @@ def figures(out, poses, labels, frames):
         export(out, "silhouettes", silhouettes, labels)
         export(out, "pencils", pencils, labels, recording.paper)
     else:
-        silhouettes[0].save(out / "custom-silhouette.png")
+        silhouettes[0].save(out / f"{next(iter(poses))}-silhouette.png")
 
 
 def main():
@@ -230,6 +230,8 @@ def main():
     try:
         if args.poses:
             name = "poses"
+            if not POSES:
+                parser.error("poses.py 的 POSES 是空的，没有姿态可画")
             presets = {key: stand(intent) for key, intent in POSES.items()}
         if args.stance:
             name = "custom"
@@ -265,7 +267,7 @@ def main():
             ("静候", "是你吗", "迟了") if args.waiting else ("等待", "眺望", "迎风")
         )
         if args.poses:
-            titles = tuple(LABELS[key] for key in poses)
+            titles = tuple(LABELS.get(key, key) for key in poses)
         labels = dict(zip(poses, titles, strict=True))
         export(out, "board", frames.values(), labels)
     else:

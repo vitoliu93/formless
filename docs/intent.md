@@ -27,7 +27,7 @@ class Intent:
     twist: float = 12  # 肩比骨盆多向观察者打开的角度
 ```
 
-`body` 是一个不带 `depth` 的 `Stance`。它的 `arms` 只在 `place="free"` 时使用。
+`body` 是一个不带 `depth` 的 `Stance`。`place="free"` 时手臂按它的 `arms` 摆。`front`、`behind`、`brow`、`wrist` 和抱臂以 `arms` 为起点找位置，所以 `arms` 不同，手落在合同范围内的位置也不同。其余位置不读 `arms`。
 
 ## 手的位置
 
