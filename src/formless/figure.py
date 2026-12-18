@@ -1,7 +1,7 @@
 """One set of outlines feeds both the silhouette and the pencil strokes."""
 
 from itertools import product
-from math import atan2, cos, hypot, pi, radians, sin
+from math import atan2, cos, degrees, hypot, pi, radians, sin
 from random import Random
 
 from PIL import Image, ImageChops, ImageDraw
@@ -24,6 +24,33 @@ def gust(s: Stance) -> float:
     spread = abs(s.legs[0][0] - s.legs[1][0])
     lean = max(0.0, -(s.spine[0] + s.spine[1]) / 2)
     return min(1.0, max(0.1, 0.1 + (spread - 10) / 45 + lean / 120))
+
+
+def slack(joints) -> float:
+    """How far hair leaves the back to hang straight down, 0 to 1, by torso lean."""
+    a, b = joints["pelvis"], joints["chest"]
+    lean = degrees(atan2(hypot(b[0] - a[0], b[2] - a[2]), b[1] - a[1]))
+    t = min(1.0, max(0.0, (lean - 35) / 30))
+    return t * t * (3 - 2 * t)
+
+
+def tress(root, steps, aim, phase, wind, push=None):
+    """Centre line of one lock: it turns to the wind, and push keeps it off the back."""
+    q = root
+    path = [q]
+    for k in range(steps):
+        t = k / steps
+        ease = min(1.0, t / 0.4)
+        a = radians(
+            aim * ease * ease * (3 - 2 * ease)
+            - 20 * wind * t * t
+            + (7 + 17 * wind) * t * sin(2 * pi * 1.25 * t + phase)
+        )
+        q = (q[0] + 10 * sin(a), q[1] + 10 * cos(a))
+        if push:
+            q = push(q)
+        path.append(q)
+    return path
 
 
 def capsule(a, b, r0, r1, bulge=0.0, bow=0.0):
@@ -244,29 +271,31 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
         xs = [q[0] for q in torso if abs(q[1] - y) < 12]
         return max(xs) if xs else None
 
+    loose = slack(deep) if deep else 0.0
+    breeze = wind * (1 - loose)
+
+    def off_back(i):
+        def push(q):
+            edge = back(q[1])
+            if edge is not None and q[0] < edge + 5 * (i - 3):
+                pull = 0.3 * (1 - loose)
+                return q[0] + pull * (edge + 5 * (i - 3) - q[0]), q[1]
+            return q
+
+        return push
+
     strands = []
     for i in range(9):
-        phi = radians(-53 + 93 * i / 8)
+        phi = radians(-53 + 93 * i / 8) - tilt * loose
         b = 72 * sin(phi)
         q = loc(58 * cos(phi), b)
-        length = (215 + 95 * rng.random()) * (1 + 0.3 * wind) + (72 - b) * 0.75
-        aim = 74 * wind + rng.uniform(-9, 9)
+        length = (215 + 95 * rng.random()) * (1 + 0.3 * breeze) + (72 - b) * 0.75
+        aim = 74 * breeze + rng.uniform(-9, 9)
         ph = rng.uniform(0, 2 * pi)
         steps = int(length / 10)
-        path = [q]
-        for k in range(steps):
-            t = k / steps
-            ease = min(1.0, t / 0.4)
-            a = radians(
-                aim * ease * ease * (3 - 2 * ease)
-                - 20 * wind * t * t
-                + (7 + 17 * wind) * t * sin(2 * pi * 1.25 * t + ph)
-            )
-            q = (q[0] + 10 * sin(a), q[1] + 10 * cos(a))
-            edge = back(q[1]) if faces_us else None
-            if edge is not None and q[0] < edge + 5 * (i - 3):
-                q = (q[0] + 0.3 * (edge + 5 * (i - 3) - q[0]), q[1])
-            path.append(q)
+        if loose:
+            steps = max(2, min(steps, int((GROUND - 20 - q[1]) / 10)))
+        path = tress(q, steps, aim, ph, breeze, off_back(i) if faces_us else None)
         left, right = [], []
         for k, q in enumerate(path):
             d = unit(path[max(k - 1, 0)], path[min(k + 1, steps)])
@@ -334,14 +363,16 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
             fore = [o for o, front in zip(outlines, split[side], strict=True) if front]
             layers[side] = (back, fore, seams if split[side][2] else [])
         cap_locks, tail_locks = locks[:4], locks[4:]
+        tail = hair[1:]
+        hangs = loose > 0.5
         groups = [
             (0.5, layers["left"][0] + layers["right"][0], []),
             (0.55, left_leg, []),
             (0.9, right_leg, []),
-            *([(0.68, hair[1:], tail_locks)] if faces_us else []),
+            *([(0.68, tail, tail_locks)] if faces_us and not hangs else []),
             (0.8, [torso, neck, skirt], folds),
             (0.68, [profile, hair[0]], cap_locks)
-            if faces_us
+            if faces_us or hangs
             else (0.68, [profile, *hair], locks),
             (0.7, layers["left"][1], layers["left"][2]),
             (0.85, layers["right"][1], layers["right"][2]),
@@ -349,12 +380,6 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
 
     else:
         cap_locks = tail_locks = None
-
-    mask = Image.new("L", (SIZE[0] * S, SIZE[1] * S), 0)
-    pen = ImageDraw.Draw(mask)
-    for _, parts, _ in groups:
-        for part in parts:
-            pen.polygon([(x * S, y * S) for x, y in part], 255)
 
     def cover(parts):
         im = Image.new("L", SIZE, 0)
@@ -402,6 +427,19 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
                 lead -= len(dots)
         if lead > 0:
             groups[-2:] = groups[:-3:-1]
+
+    # Hair that hangs free is beside the head: over the body, under the face.
+    veil = None
+    if deep and hangs:
+        groups.append((0.68, tail, tail_locks))
+        skull = cover([profile, hair[0]])
+        veil = ImageChops.subtract(cover(tail), skull)
+
+    mask = Image.new("L", (SIZE[0] * S, SIZE[1] * S), 0)
+    pen = ImageDraw.Draw(mask)
+    for _, parts, _ in groups:
+        for part in parts:
+            pen.polygon([(x * S, y * S) for x, y in part], 255)
 
     def hidden(q, covers):
         x, y = int(q[0]), int(q[1])
@@ -500,12 +538,18 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
     )
     shoulder_mask = ImageChops.darker(joint, cap)
     for g, (weight, parts, lines) in enumerate(groups):
-        later = cover([q for _, ps, _ in groups[g + 1 :] for q in ps])
+        if veil:
+            rest = cover([q for _, ps, _ in groups[g + 1 : -1] for q in ps])
+            later = skull if parts is tail else ImageChops.lighter(rest, veil)
+        else:
+            later = cover([q for _, ps, _ in groups[g + 1 :] for q in ps])
         for i, part in enumerate(parts):
             others = cover(parts[:i] + parts[i + 1 :])
             if id(part) in nearer:
                 # The hand comes last, so its finger lines use its cover too.
                 later = cover(nearer[id(part)])
+                if veil:
+                    later = ImageChops.lighter(later, veil)
             covers = (later, others)
             if part is near[0] or part is far[0]:
                 covers += (shoulder_mask,)
