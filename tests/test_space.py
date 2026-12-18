@@ -147,5 +147,70 @@ def test_a_stance_with_depth_is_checked_in_space():
     through = replace(WAITING["late"], depth=Depth())
     with pytest.raises(ValueError, match="穿过躯干"):
         checked_pose(through)
-    with pytest.raises(ValueError, match="暂不支持"):
-        solve_contact(TURNED["wind"], "left", "temple")
+
+
+def test_long_hair_shows_behind_a_body_that_faces_us():
+    for name, stance in TURNED.items():
+        pose = build(stance)
+        mask = figure(pose, stance)[0]
+        shoulders = max(pose.left.shoulder[0], pose.right.shoulder[0])
+        low = mask.crop((0, int(2 * pose.neck[1]) + 80, 2000, int(2 * pose.waist[1])))
+        assert low.getbbox()[2] > 2 * shoulders + 20, name
+
+
+def test_figures_draw_from_the_front_and_from_behind():
+    for stance in (SPACE["waiting"], spin(TURNED["waiting"], 90)):
+        mask, recording = figure(build(stance), stance)
+        assert mask.getbbox() and recording.strokes
+
+
+def test_head_turns_with_the_figure_and_narrows_toward_the_viewer():
+    stance = TURNED["quiet"]
+    assert stance.depth.head == pytest.approx(60)
+    assert spin(stance, 20).depth.head == pytest.approx(80)
+    side = replace(stance, depth=replace(stance.depth, head=90))
+    pose = build(stance)
+
+    def face(s):
+        top = int(2 * pose.head[1])
+        return figure(pose, s)[0].crop((0, top, 2000, top + 60)).getbbox()[0]
+
+    assert face(stance) > face(side) + 10
+    too_far = replace(stance, depth=replace(stance.depth, head=-60))
+    with pytest.raises(ValueError, match="头相对肩"):
+        checked_pose(too_far)
+
+
+def test_hand_still_shades_the_eyes_after_the_head_turns():
+    points = solve(TURNED["wind"])
+    distance, part = gap(points, points["left.hand"])
+    assert part == "头" and 0 <= distance <= 8
+
+
+@pytest.mark.parametrize(
+    ("name", "side", "target"),
+    [
+        ("waiting", "left", "temple"),
+        ("waiting", "right", "wrist"),
+        ("hope", "left", "elbow"),
+    ],
+)
+def test_contact_in_space(name, side, target, tmp_path):
+    solved = solve_contact(TURNED[name], side, target)
+    points = solve(solved)
+    assert audit(points) == []
+    hand = points[f"{side}.hand"]
+    if target == "temple":
+        assert gap(points, hand)[0] == pytest.approx(6.5)
+    else:
+        other = "right" if side == "left" else "left"
+        assert dist(hand, points[f"{other}.{target}"]) == pytest.approx(26)
+    path = tmp_path / "stance.json"
+    path.write_text(json.dumps(asdict(solved)))
+    again = solve(load_stance(path))
+    assert max(dist(points[k], again[k]) for k in points) < 1e-9
+
+
+def test_contact_that_cannot_be_made_is_refused():
+    with pytest.raises(ValueError, match="够不到或会穿过身体"):
+        solve_contact(TURNED["late"], "right", "temple")

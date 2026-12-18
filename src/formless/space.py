@@ -19,6 +19,8 @@ SPINES = {
     "hope": (2, 2, 2, 0),
     "late": (0, 4, 14, 24),
 }
+HEADS = {"waiting": 70, "looking": 85, "wind": 75, "quiet": 60, "hope": 70, "late": 65}
+"""Where each turned figure looks: 90 is picture left, 0 is at the viewer."""
 
 
 def brow(points, pitch, inward=0.72):
@@ -112,12 +114,15 @@ def profile(name, stance, twist=12, view=35):
     `right` side is +Z. The pelvis and the shoulders go across it. `twist` leaves the
     shoulders a little open to the viewer.
     """
-    stance = replace(stance, depth=Depth(turn=(90, 90 - twist)))
+    face = HEADS[name] + view
+    stance = replace(stance, depth=Depth(turn=(90, 90 - twist), head=face))
     points = solve(stance)
     grip = ARM + SKIN
     if name == "wind":
         reach = hypot(*FLAT.temple) + SKIN
-        eyes = off(points, "head", (-0.80 * reach, 0.36 * reach, -0.48 * reach))
+        x, z = -0.80 * reach, -0.48 * reach
+        c, s = cos(radians(face - 90)), sin(radians(face - 90))
+        eyes = off(points, "head", (x * c - z * s, 0.36 * reach, x * s + z * c))
         stance = near(stance, "left", eyes, (-40, 0, -40))
     elif name == "quiet":
         x, y, _ = points["left.hand"]

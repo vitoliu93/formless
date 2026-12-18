@@ -57,6 +57,8 @@ class Depth:
     turn: tuple[float, float] = (0, 0)
     """Turn of the pelvis and of the shoulders. At 0 they span the picture; at 90
     the figure faces picture left and the `right` side is nearer the viewer."""
+    head: float = 90
+    """Where the face points, on the same scale: 90 is a profile, 0 faces the viewer."""
 
 
 def step(origin: Point, length: float, angle: float, depth: float, up=False) -> Point:
@@ -215,5 +217,6 @@ def spin(stance, angle: float, build: Build = FLAT):
             arms=tuple(t for _, t in arms),
             feet=tuple(f - angle for f in depth.feet),
             turn=tuple(t + angle for t in depth.turn),
+            head=depth.head + angle,
         ),
     )

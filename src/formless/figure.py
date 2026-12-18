@@ -174,26 +174,51 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
             loc(a + rx * cos(i * pi / 24), b + ry * sin(i * pi / 24)) for i in range(48)
         ]
 
+    # Seen from the front the head is narrower and the nose no longer stands out.
+    facing = radians(s.depth.head) if s.depth else pi / 2
+    side = min(1.0, max(0.0, (78 * sin(facing) - 60) / 18))
+    full = [
+        (-44, -56),
+        (-58, -28),
+        (-60, 0),
+        (-59, 19),
+        (-57, 26),
+        (-50, 47),
+        (-30, 68),
+        (-6, 76),
+        (34, 60),
+        (59, 8),
+        (42, -58),
+        (0, -77),
+    ]
     profile = smooth(
         [
-            loc(a, b)
-            for a, b in [
-                (-48, -54),
-                (-68, -28),
-                (-69, 0),
-                (-78, 19),
-                (-72, 26),
-                (-67, 47),
-                (-58, 69),
-                (-41, 71),
-                (9, 55),
-                (55, 10),
-                (38, -60),
-                (0, -77),
-            ]
+            loc(a * side + f[0] * (1 - side), b * side + f[1] * (1 - side))
+            for f, (a, b) in zip(
+                full,
+                [
+                    (-48, -54),
+                    (-68, -28),
+                    (-69, 0),
+                    (-78, 19),
+                    (-72, 26),
+                    (-67, 47),
+                    (-58, 69),
+                    (-41, 71),
+                    (9, 55),
+                    (55, 10),
+                    (38, -60),
+                    (0, -77),
+                ],
+                strict=True,
+            )
         ]
     )
-    hair, locks = [oval(18, -19, 72, 79)], []
+    away = sin(facing)
+    hair, locks = (
+        [oval(18 * away, -19 - 9 * (1 - away), 64 + 8 * away, 70 + 9 * away)],
+        [],
+    )
     for j in range(4):
         locks.append(
             smooth(
@@ -210,6 +235,14 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
                 False,
             )
         )
+    # Hair hangs from the back of the head. It is behind a body that faces us.
+    faces_us = bool(deep) and s.depth.turn[1] < 90
+
+    def back(y):
+        """The edge of the torso on the side of the back, at this height."""
+        xs = [q[0] for q in torso if abs(q[1] - y) < 12]
+        return max(xs) if xs else None
+
     strands = []
     for i in range(9):
         phi = radians(-53 + 93 * i / 8)
@@ -229,6 +262,9 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
                 + (7 + 17 * wind) * t * sin(2 * pi * 1.25 * t + ph)
             )
             q = (q[0] + 10 * sin(a), q[1] + 10 * cos(a))
+            edge = back(q[1]) if faces_us else None
+            if edge is not None and q[0] < edge + 5 * (i - 3):
+                q = (q[0] + 0.3 * (edge + 5 * (i - 3) - q[0]), q[1])
             path.append(q)
         left, right = [], []
         for k, q in enumerate(path):
@@ -296,15 +332,22 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
             ]
             fore = [o for o, front in zip(outlines, split[side], strict=True) if front]
             layers[side] = (back, fore, seams if split[side][2] else [])
+        cap_locks, tail_locks = locks[:4], locks[4:]
         groups = [
             (0.5, layers["left"][0] + layers["right"][0], []),
             (0.55, left_leg, []),
             (0.9, right_leg, []),
+            *([(0.68, hair[1:], tail_locks)] if faces_us else []),
             (0.8, [torso, neck, skirt], folds),
-            (0.68, [profile, *hair], locks),
+            (0.68, [profile, hair[0]], cap_locks)
+            if faces_us
+            else (0.68, [profile, *hair], locks),
             (0.7, layers["left"][1], layers["left"][2]),
             (0.85, layers["right"][1], layers["right"][2]),
         ]
+
+    else:
+        cap_locks = tail_locks = None
 
     mask = Image.new("L", (SIZE[0] * S, SIZE[1] * S), 0)
     pen = ImageDraw.Draw(mask)
@@ -441,7 +484,7 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
                     False,
                 )
                 trace(seam, False, covers, weight, cover([part]))
-        if lines is locks:
+        if lines is locks or lines is cap_locks:
             field = cover(hair)
             for i in range(25):
                 t = i / 24
@@ -456,6 +499,8 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
                     False,
                 )
                 trace(arc, False, (later,), rng.uniform(0.32, 0.55), field)
+        if lines is locks or lines is tail_locks:
+            field = cover(hair)
             for strand in strands:
                 trace(strand, False, (later,), rng.uniform(0.26, 0.46), field)
         if lines is folds:

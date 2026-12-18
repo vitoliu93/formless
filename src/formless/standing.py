@@ -1,5 +1,6 @@
 """Input constraints for the front-facing, two-foot standing study."""
 
+import itertools
 import json
 from dataclasses import fields, replace
 from math import (
@@ -16,9 +17,12 @@ from math import (
 )
 from pathlib import Path
 
-from .mannequin import FLAT, Depth, solve
+from .mannequin import FLAT, Depth, aim, solve
 from .sound import audit
 from .stances import Stance, build
+
+NECK = 90
+GRIP = 26
 
 
 def load_stance(path: Path) -> Stance:
@@ -50,6 +54,7 @@ def load_stance(path: Path) -> Stance:
             tuple(map(tuple, lean["arms"])),
             tuple(lean["feet"]),
             tuple(lean["turn"]),
+            lean.get("head", 90),
         )
     return Stance(**data)
 
@@ -82,6 +87,8 @@ def checked_pose(s: Stance):
         check(f"{name} 腕关节", abs(remainder(hand - fore, 360)), 0, 80)
     p = build(s)
     if s.depth:
+        if abs(s.depth.head - s.depth.turn[1]) > NECK:
+            raise ValueError(f"头相对肩的转动超过 {NECK}°")
         if found := audit(solve(s)):
             raise ValueError("、".join(found))
     elif p.right.knee[0] <= p.left.knee[0] or p.right.ankle[0] <= p.left.ankle[0]:
@@ -97,10 +104,47 @@ def checked_pose(s: Stance):
     return p
 
 
+def touch(s: Stance, side: str, target: str) -> Stance:
+    """Move one hand to a contact point in space, then check the whole figure."""
+    points = solve(s)
+    shoulder = points[f"{side}.shoulder"]
+    other = "right" if side == "left" else "left"
+    if target == "temple":
+        h = radians(s.depth.head)
+        face, across = (-sin(h), 0, cos(h)), (cos(h), 0, sin(h))
+        head = points["head"]
+        if sum((a - b) * c for a, b, c in zip(shoulder, head, across, strict=True)) < 0:
+            across = tuple(-c for c in across)
+        aim_at = [0.7 * f + 0.55 * c for f, c in zip(face, across, strict=True)]
+        aim_at[1] = 0.4
+        reach = (hypot(*FLAT.temple) + GRIP / 4) / hypot(*aim_at)
+        goal = tuple(o + reach * d for o, d in zip(head, aim_at, strict=True))
+    elif target in ("wrist", "elbow"):
+        joint = points[f"{other}.{target}"]
+        gap = dist(shoulder, joint)
+        goal = tuple(
+            j + GRIP * (a - j) / gap for j, a in zip(joint, shoulder, strict=True)
+        )
+    else:
+        raise ValueError("未知接触点")
+    old, found, reason = points[f"{side}.elbow"], [], None
+    for push in itertools.product((0, -90, 90), (0, -60), (0, -90, 90)):
+        try:
+            solved = aim(s, side, goal, push=push)
+            checked_pose(solved)
+        except ValueError as error:
+            reason = reason or error
+            continue
+        found.append((dist(solve(solved)[f"{side}.elbow"], old), solved))
+    if not found:
+        raise ValueError(f"接触点够不到或会穿过身体：{reason}")
+    return min(found, key=lambda pair: pair[0])[1]
+
+
 def solve_contact(s: Stance, side: str, target: str) -> Stance:
     """Solve two circles at the elbow. Keep hand direction and the closest bend."""
     if s.depth:
-        raise ValueError("带深度的站姿暂不支持 --reach")
+        return touch(s, side, target)
     p = checked_pose(s)
     arm = p.side(side)
     other = p.right if side == "left" else p.left
