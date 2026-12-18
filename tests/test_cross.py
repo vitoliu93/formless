@@ -1,7 +1,7 @@
 import pytest
 
 from formless.mannequin import solve
-from formless.sound import cross, mix, span
+from formless.sound import ARM_BONES, LEG_BONES, cross, mix, span
 from formless.space import TURNED
 
 
@@ -48,7 +48,7 @@ def test_baseline_stances_are_clear(name):
 def test_forearm_through_a_bone(side, a, b, expected):
     points = figure()
     lay_across(points, side, "forearm", middle(points, a, b))
-    # The hand goes far away so that only the forearm can collide.
+    # A very short hand stays with the wrist.
     points[f"{side}.hand"] = tuple(c + 1 for c in points[f"{side}.wrist"])
     assert expected in cross(points)
 
@@ -69,6 +69,10 @@ def test_bones_of_one_arm_are_not_compared():
     points["left.hand"] = points["left.shoulder"]
     points["left.wrist"] = (900.0, 800.0, 1.0)
     assert cross(points) == []
+
+
+def test_radii_follow_the_contract():
+    assert [bone[-1] for bone in ARM_BONES + LEG_BONES] == [12, 9, 5, 26, 16]
 
 
 @pytest.mark.parametrize(("off", "expected"), [(10.7, True), (10.9, False)])
