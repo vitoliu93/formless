@@ -4,7 +4,7 @@ from itertools import product
 from math import atan2, cos, degrees, hypot, pi, radians, sin
 from random import Random
 
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 from .anatomy import add, arm, forward, grip, leg, normals, smooth, unit
 from .mannequin import FLAT, solve
@@ -87,6 +87,54 @@ def resample(pts, step=5.0, closed=True):
             carry += step
         carry -= d
     return out
+
+
+def tuck_in(thigh, hip, clothed):
+    """Keep the round end of a thigh under the clothes when it sticks out of them."""
+    end = len(thigh) - 3
+    if clothed(thigh[end]) or not clothed(hip):
+        return thigh
+    out = list(thigh)
+    for way in (1, -1):
+        k = end if way > 0 else end - 1
+        while not clothed(thigh[k % len(thigh)]) and abs(k - end) < len(thigh) // 4:
+            q = thigh[k % len(thigh)]
+            t = next(
+                i / 20 for i in range(19, -1, -1) if clothed(between(hip, q, i / 20))
+            )
+            out[k % len(thigh)] = between(hip, q, t)
+            k += way
+    return out
+
+
+def pieces(area):
+    """The connected parts of a mask."""
+    area = area.copy()
+    while box := area.getbbox():
+        x = next(x for x in range(box[0], box[2]) if area.getpixel((x, box[1])))
+        before = area.copy()
+        ImageDraw.floodfill(area, (x, box[1]), 0)
+        yield ImageChops.subtract(before, area)
+
+
+def scraps(hair, solid):
+    """Hair that shows only inside a gap closed by the arms and the body, or None.
+
+    A sliver thinner than a pencil line only thickens the outline beside it.
+    """
+    x0, y0, x1, y1 = solid.getbbox()
+    box = (x0 - 1, y0 - 1, x1 + 1, y1 + 1)
+    inside = ImageChops.invert(solid.crop(box))
+    ImageDraw.floodfill(inside, (0, 0), 0)
+    gaps = Image.new("L", solid.size, 0)
+    gaps.paste(inside, box[:2])
+    found = None
+    if ImageChops.darker(hair, gaps).getbbox():
+        for piece in pieces(hair):
+            wide = piece.filter(ImageFilter.MinFilter(7)).getbbox()
+            if wide and ImageChops.subtract(piece, gaps).getbbox() is None:
+                found = ImageChops.lighter(found, piece) if found else piece
+    return found
 
 
 def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
@@ -391,7 +439,32 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
 
     # Each front arm part, with the parts of the other arm that are nearer the viewer.
     nearer = {}
+    # A forearm that reaches behind the body, with the parts that cover it.
+    ducked = {}
+    # The part of a folded arm that lies on the other part of the same arm.
+    folded = {}
     if deep:
+        trunk = cover([torso, neck, skirt])
+
+        def within(q, area):
+            x, y = int(q[0]), int(q[1])
+            return 0 <= x < SIZE[0] and 0 <= y < SIZE[1] and area.getpixel((x, y)) > 0
+
+        for limbs, hip in ((left_leg, p.left.hip), (right_leg, p.right.hip)):
+            limbs[0] = tuck_in(limbs[0], hip, lambda q: within(q, trunk))
+
+        outlines_of = {"left": far, "right": near}
+        for side, other in (("left", "right"), ("right", "left")):
+            _, fore, palm = outlines_of[side]
+            if split[side] == [split[side][0], True, False] and within(
+                p.side(side).wrist, trunk
+            ):
+                fronts = [
+                    o
+                    for o, front in zip(outlines_of[other], split[other], strict=True)
+                    if front
+                ]
+                ducked[id(fore)] = [torso, neck, skirt, palm, *fronts]
 
         def nearness(side, i, q):
             """Z of the bone where it passes the picture point q."""
@@ -402,8 +475,12 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
             return m[2] + (n[2] - m[2]) * t
 
         fronts = {
-            side: [(i, o) for i, o in enumerate(outlines) if split[side][i]]
-            for side, outlines in (("left", far), ("right", near))
+            side: [
+                (i, o)
+                for i, o in enumerate(outlines)
+                if split[side][i] and id(o) not in ducked
+            ]
+            for side, outlines in outlines_of.items()
         }
         nearer = {id(o): [] for pairs in fronts.values() for _, o in pairs}
         lead = 0
@@ -429,6 +506,15 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
         if lead > 0:
             groups[-2:] = groups[:-3:-1]
 
+        for side, (upper, fore, _) in outlines_of.items():
+            bones = p.side(side)
+            middle = between(bones.elbow, bones.wrist, 0.5)
+            if split[side][0] == split[side][1] and within(middle, cover([upper])):
+                if nearness(side, 1, middle) > nearness(side, 0, middle):
+                    folded[id(fore)] = upper
+                else:
+                    folded[id(upper)] = fore
+
     # Hair that hangs free is beside the head: over the body, under the face.
     veil = None
     if deep and hangs:
@@ -438,8 +524,23 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
 
     mask = Image.new("L", (SIZE[0] * S, SIZE[1] * S), 0)
     pen = ImageDraw.Draw(mask)
+    scrap = None
+    if deep and not hangs:
+        g = next(
+            g for g, (_, ps, _) in enumerate(groups) if any(q is tail[0] for q in ps)
+        )
+        loose_hair = ImageChops.subtract(
+            cover(tail), cover([q for _, ps, _ in groups[g + 1 :] for q in ps])
+        )
+        scrap = scraps(loose_hair, cover([torso, neck, skirt, *far, *near]))
+    if scrap:
+        for part in tail:
+            pen.polygon([(x * S, y * S) for x, y in part], 255)
+        mask.paste(0, mask=scrap.filter(ImageFilter.MaxFilter(5)).resize(mask.size))
     for _, parts, _ in groups:
         for part in parts:
+            if scrap and any(part is q for q in tail):
+                continue
             pen.polygon([(x * S, y * S) for x, y in part], 255)
 
     def hidden(q, covers):
@@ -482,23 +583,59 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
                 )
             )
 
-    def trace(pts, closed, covers, weight, clip=None):
+    def shown(lines, covers, clip=None):
+        """Do at least half of these lines show for half of their length or more?"""
+
+        def longest(line):
+            best = run = 0
+            for x, y in line:
+                clear = not hidden((x, y), covers) and (
+                    clip is None or clip.getpixel((round(x), round(y))) > 0
+                )
+                run = run + 1 if clear else 0
+                best = max(best, run)
+            return best
+
+        whole = 0
+        for line in lines:
+            points = resample(line, 5.0, False)
+            run = longest(points)
+            whole += run >= 4 and 2 * run >= len(points)
+        return 2 * whole >= len(lines)
+
+    def trace(pts, closed, covers, weight, clip=None, joins=False):
         pts = resample(pts, 5.0, closed)
         m = len(pts)
         area = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1]))
         turn = 1 if area > 0 else -1
         marks = []
+        under = []
         for i, q in enumerate(pts):
             if hidden(q, covers) or (
                 clip is not None and not clip.getpixel((round(q[0]), round(q[1])))
             ):
                 marks.append(None)
+                if joins and not hidden(q, (*covers[:1], *covers[2:])):
+                    under.append(i)
                 continue
             a = pts[(i - 1) % m if closed else max(i - 1, 0)]
             b = pts[(i + 1) % m if closed else min(i + 1, m - 1)]
             d = unit(a, b)
             shade = max(0.0, turn * (0.6 * d[1] - 0.8 * d[0])) if closed else 0.3
             marks.append((q[0], q[1], 0.76 + 0.34 * shade))
+        if under:
+            # A short piece runs on to the line it joins, or it reads as a stray dash.
+            plain = list(marks)
+            for i in under:
+                for way in (1, -1):
+                    run = 0
+                    near_end = next((j for j in (1, 2) if plain[(i + way * j) % m]), 0)
+                    while (
+                        near_end and run < 6 and plain[(i + way * (near_end + run)) % m]
+                    ):
+                        run += 1
+                    if 4 <= run < 6:
+                        marks[i] = (*pts[i], 0.76)
         if closed:
             if None in marks:
                 k = marks.index(None)
@@ -543,20 +680,30 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
             rest = cover([q for _, ps, _ in groups[g + 1 : -1] for q in ps])
             later = skull if parts is tail else ImageChops.lighter(rest, veil)
         else:
-            later = cover([q for _, ps, _ in groups[g + 1 :] for q in ps])
+            above = [q for _, ps, _ in groups[g + 1 :] for q in ps]
+            if any(part is torso for part in parts):
+                above = [q for q in above if id(q) not in ducked]
+            later = cover(above)
+            if scrap and any(part is tail[0] for part in parts):
+                later = ImageChops.lighter(later, scrap)
         for i, part in enumerate(parts):
-            others = cover(parts[:i] + parts[i + 1 :])
+            beside = parts[:i] + parts[i + 1 :]
+            others = cover([q for q in beside if q is not folded.get(id(part))])
+            if id(part) not in ducked and any(id(q) in ducked for q in beside):
+                others = ImageChops.subtract(others, trunk)
             if id(part) in nearer:
                 # The hand comes last, so its finger lines use its cover too.
                 later = cover(nearer[id(part)])
                 if veil:
                     later = ImageChops.lighter(later, veil)
             covers = (later, others)
+            if id(part) in ducked:
+                covers += (cover(ducked[id(part)]),)
             if part is near[0] or part is far[0]:
                 covers += (shoulder_mask,)
             if behind and parts is over and i == 0:
                 covers += (cover(behind[-1:]),)
-            trace(part, True, covers, weight)
+            trace(part, True, covers, weight, joins=id(part) in nearer)
             if part is near[0] or part is far[0]:
                 origin, elbow = (
                     (p.right.shoulder, p.right.elbow)
@@ -572,7 +719,8 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
                     ],
                     False,
                 )
-                trace(seam, False, covers, weight, cover([part]))
+                if not deep or shown([seam], covers, cover([part])):
+                    trace(seam, False, covers, weight, cover([part]))
         if lines is locks or lines is cap_locks:
             field = cover(hair)
             for i in range(25):
@@ -615,6 +763,8 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
                     (later,),
                     0.68,
                 )
+        if deep and lines in (far_seams, near_seams) and not shown(lines, (later,)):
+            continue
         for line in lines:
             trace(
                 line,
