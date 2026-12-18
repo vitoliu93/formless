@@ -198,8 +198,7 @@ def spots(stance, points, side, hand, build):
             bone = points[f"{leg}.ankle"], points[f"{leg}.toe"]
             for t in (0.2, 0.4, 0.6, 0.8):
                 for n in ring(*bone):
-                    if n[1] >= 0:
-                        yield plus(mix(*bone, t), n, ARM + 2), n
+                    yield plus(mix(*bone, t), n, ARM + 2), n
 
 
 def crowd(points, side, met):
@@ -422,7 +421,10 @@ def arrange(intent: Intent, build: Build = FLAT) -> Stance:
                     f"{LABELS[side]}手摆不到 {hands[side].place}：{error}"
                 ) from error
     if found := audit(solve(stance, build), build):
-        raise ValueError(f"这个身体摆不成：{'、'.join(found)}")
+        raise ValueError(
+            f"左手 {intent.left.place}、右手 {intent.right.place} 时"
+            f"这个身体摆不成：{'、'.join(found)}"
+        )
     return stance
 
 

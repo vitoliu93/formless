@@ -12,7 +12,7 @@ import pytest
 from formless import intent
 from formless.intent import Hand, Intent, arrange, pose
 from formless.mannequin import FLAT, solve, spin
-from formless.sound import audit, bend, mix, reach
+from formless.sound import audit, bend, gap, mix, reach
 from formless.stances import STANCES, WAITING, Stance
 
 BASELINE = json.loads((Path(__file__).parent / "data/turned_baseline.json").read_text())
@@ -84,7 +84,7 @@ def check(aim, points, side):
     out = minus(p, head)
     ahead = dot(out, (-sin(h), 0, cos(h)))
     beside = dot(out, (cos(h), 0, sin(h))) * (1 if side == "right" else -1)
-    skull = hypot(*out) - hypot(*FLAT.temple)
+    skin, part = gap(points, p)
     joint = other(side)
     leg = hand.of or side
     if hand.place == "front":
@@ -92,13 +92,15 @@ def check(aim, points, side):
     elif hand.place == "behind":
         assert p[0] > pelvis[0] and abs(p[1] - pelvis[1]) <= 80
     elif hand.place == "brow":
-        assert 5 <= skull <= 7 and out[1] > 0 and ahead > 0
+        assert part == "头" and 5 <= skin <= 7 and out[1] > 0 and ahead > 0
     elif hand.place == "temple":
-        assert 5 <= skull <= 7 and beside > 0
+        assert part == "头" and 5 <= skin <= 7 and beside > 0
     elif hand.place == "cheek":
-        assert 5 <= skull <= 7 and out[1] < 0 and ahead > 0 and beside > 0
+        assert (
+            part == "头" and 5 <= skin <= 7 and out[1] < 0 and ahead > 0 and beside > 0
+        )
     elif hand.place == "hip":
-        assert 4 <= to_spine(points, p) - FLAT.trunk <= 8
+        assert part == "躯干" and 4 <= skin <= 8
         assert pelvis[1] <= p[1] <= points["waist"][1]
         elbow, wrist = points[f"{side}.elbow"], points[f"{side}.wrist"]
         assert to_spine(points, elbow) > to_spine(points, wrist)
@@ -177,6 +179,12 @@ def test_one_hand_on_the_leg_of_a_crouching_body(side, place):
 @pytest.mark.parametrize("side", SIDES)
 def test_one_hand_on_the_other_knee(side):
     solved(Intent(CROUCH, **two(side, Hand("knee", other(side)))))
+
+
+def test_a_hand_does_not_go_into_the_bend_of_the_knee():
+    body = replace(CROUCH, legs=((-100, 30),) * 2, spine=(-60, -70, -70, -50))
+    points = solved(Intent(body, left=Hand("knee", "right")))
+    assert palm(points, "left")[0] < points["right.knee"][0] + 5
 
 
 def test_a_hand_at_the_foot_stays_above_the_ground():
@@ -262,7 +270,7 @@ def test_bad_hands_are_refused():
 
 
 def test_a_body_that_falls_over_is_refused():
-    with pytest.raises(ValueError, match="重心在双脚之外"):
+    with pytest.raises(ValueError, match="左手 free、右手 free .*重心在双脚之外"):
         arrange(Intent(replace(STAND, spine=(-60, -60, -60, -60))))
 
 
