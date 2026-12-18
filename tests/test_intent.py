@@ -10,10 +10,11 @@ from pathlib import Path
 import pytest
 
 from formless import intent
-from formless.intent import Hand, Intent, arrange, pose
-from formless.mannequin import FLAT, solve, spin
-from formless.sound import WRIST, audit, bend, cross, gap, mix, reach
+from formless.intent import Hand, Intent, arrange, pose, stand
+from formless.mannequin import FLAT, Depth, solve, spin
+from formless.sound import WRIST, audit, bend, cross, gap, margin, mix, reach
 from formless.stances import STANCES, WAITING, Stance
+from formless.steady import steady
 
 BASELINE = json.loads((Path(__file__).parent / "data/turned_baseline.json").read_text())
 FOLDED = Hand("upper_arm")
@@ -44,6 +45,8 @@ CROUCH = Stance(
     None,
 )
 KNEEL = replace(CROUCH, legs=((-110, 10), (-60, 70)), spine=(-70, -80, -80, -50))
+SQUAT = replace(CROUCH, legs=((-96, 28), (-96, 36)), spine=(-25, -40, -50, -10))
+"""Its balance step takes a hand off the knee."""
 SIDES = ("left", "right")
 RADII = {"shoulder": 12, "elbow": 9, "wrist": 5, "hip": 26, "knee": 16}
 
@@ -228,7 +231,7 @@ def test_the_hand_follows_the_head(place, side, look):
 
 @pytest.mark.parametrize("side", SIDES)
 @pytest.mark.parametrize("place", ["front", "behind"])
-def test_the_place_does_not_depend_on_the_arms_of_the_body(place, side):
+def test_the_hand_reaches_its_place_from_raised_arms(place, side):
     raised = replace(STAND, arms=((-100, -100, -100),) * 2)
     solved(Intent(raised, **two(side, Hand(place))))
 
@@ -258,9 +261,77 @@ def test_folded_arms_out_of_reach_are_named():
 
 
 def test_folded_arms_that_do_not_meet_the_contract_are_refused():
-    build = replace(FLAT, arm=(170, 150, 66))
+    """The arms can fold here, but only with a forearm through a thigh."""
+    legs, spine = ((-121, 24), (-118, 27)), (-27, -34, -38, -27)
     with pytest.raises(ValueError, match="左手和右手摆不到 upper_arm"):
-        arrange(Intent(STAND, FOLDED, FOLDED), build)
+        arrange(Intent(replace(CROUCH, legs=legs, spine=spine), FOLDED, FOLDED))
+
+
+def test_folded_arms_of_another_build():
+    build = replace(FLAT, arm=(170, 150, 66))
+    aim = Intent(STAND, FOLDED, FOLDED)
+    points = solve(arrange(aim, build), build)
+    assert audit(points, build) == cross(points, build) == []
+    for side in SIDES:
+        check(aim, points, side)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_a_hand_on_the_hip_of_a_kneeling_body(side):
+    solved(Intent(KNEEL, **two(side, Hand("hip"))))
+
+
+@pytest.mark.parametrize(("i", "label"), [(0, "左"), (1, "右")])
+def test_a_free_hand_does_not_go_into_the_ground(i, label):
+    arms = list(KNEEL.arms)
+    arms[i] = (0, 0, 0)
+    with pytest.raises(ValueError, match=f"{label}手摆不到 free：.*地面"):
+        arrange(Intent(replace(KNEEL, arms=tuple(arms))))
+
+
+def test_arrange_checks_the_whole_figure_for_crossing_limbs(monkeypatch):
+    """The last check stands alone: here the check of each hand sees nothing."""
+    monkeypatch.setattr(intent, "crowd", lambda *_: [])
+    with pytest.raises(ValueError, match="这个身体摆不成：.*左前臂穿过左大腿"):
+        arrange(Intent(CROUCH, Hand("hip")))
+
+
+def test_a_body_with_depth_is_refused():
+    with pytest.raises(ValueError, match="body 不能带 depth"):
+        arrange(Intent(replace(STAND, depth=Depth())))
+
+
+def test_a_hand_stays_on_the_knee_after_the_balance_step():
+    aim = Intent(SQUAT, Hand("hip"), Hand("knee", "right"))
+    assert margin(solve(arrange(aim))) < 1
+    stance = stand(aim)
+    points = solve(stance)
+    assert 20 <= dist(palm(points, "right"), points["right.knee"]) <= 32
+    assert margin(points) >= 15
+    assert audit(points) == cross(points) == []
+    working = solve(spin(stance, aim.view))
+    for side in SIDES:
+        check(aim, working, side)
+
+
+def test_a_hand_that_does_not_stay_in_its_place_is_named(monkeypatch):
+    def knock(stance, *args):
+        stance = steady(stance, *args)
+        left, right = stance.arms
+        return replace(stance, arms=(left, tuple(a - 15 for a in right)))
+
+    monkeypatch.setattr(intent, "steady", knock)
+    with pytest.raises(ValueError, match="站稳之后右手摆不到 knee$"):
+        stand(Intent(SQUAT, Hand("hip"), Hand("knee", "right")))
+
+
+def test_stand_checks_the_figure_after_the_balance_step(monkeypatch):
+    def topple(stance, *_):
+        return replace(stance, spine=tuple(a - 60 for a in stance.spine))
+
+    monkeypatch.setattr(intent, "steady", topple)
+    with pytest.raises(ValueError, match="站稳之后摆不成：.*重心在双脚之外"):
+        stand(Intent(STAND))
 
 
 def test_bad_hands_are_refused():
@@ -326,14 +397,24 @@ def test_a_cheek_hand_holds_the_jaw_from_below(side, joint, above, held):
     assert intent.fits(stance, points, side, hand, FLAT) == held
 
 
-def test_the_module_knows_no_figure_and_solves_nothing_at_import():
+def test_the_module_knows_no_figure():
     source = Path(intent.__file__).read_text()
     assert not re.search("|".join(SIX), source)
+
+
+def test_nothing_is_solved_at_import():
     code = """
-import formless.space
+import sys
 import formless.mannequin as m
-def stop(*a, **k): raise SystemExit("solved at import")
-m.solve = m.aim = m.lay = m.spin = stop
-import formless.intent
+calls, solve = [], m.solve
+def count(*args, **kwargs):
+    calls.append(1)
+    return solve(*args, **kwargs)
+m.solve = count
+import formless.intent, formless.poses
+assert formless.intent.solve is count
+assert "formless.space" not in sys.modules
+print(len(calls))
 """
-    subprocess.run([sys.executable, "-c", code], check=True)
+    run = [sys.executable, "-c", code]
+    assert subprocess.check_output(run, text=True).strip() == "0"

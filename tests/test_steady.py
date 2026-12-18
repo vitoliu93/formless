@@ -5,7 +5,7 @@ import pytest
 
 from formless.intent import pose
 from formless.mannequin import FLAT, Depth, solve
-from formless.sound import audit, margin
+from formless.sound import audit, cross, margin
 from formless.space import INTENTS, SPACE
 from formless.stances import Stance
 from formless.steady import shift, steady
@@ -86,6 +86,7 @@ def check(old, new, least):
         moved = [q - p for p, q in zip(a[name], b[name], strict=True)]
         assert moved == pytest.approx([dx, 0, 0], abs=1e-6)
     assert set(audit(b)) <= set(audit(a))
+    assert set(cross(b)) <= set(cross(a))
 
 
 @pytest.mark.parametrize("name", FIGURES)
@@ -128,7 +129,7 @@ def test_no_shorter_move_is_enough(name, least):
                 tried = solve(shift(stance, x, z))
             except ValueError:
                 continue
-            assert margin(tried) < least or audit(tried) != []
+            assert margin(tried) < least or audit(tried) + cross(tried) != []
 
 
 @pytest.mark.parametrize("extra", [2, 5])
@@ -147,7 +148,7 @@ def test_a_higher_demand_is_met_or_refused(name, extra):
                     tried = solve(shift(stance, x, z))
                 except ValueError:
                     continue
-                assert margin(tried) < least or audit(tried) != []
+                assert margin(tried) < least or audit(tried) + cross(tried) != []
     else:
         check(stance, result, least)
 
@@ -206,6 +207,31 @@ def test_the_move_goes_around_a_new_fault():
     result = steady(stance)
     check(stance, result, 15)
     assert audit(solve(result)) == []
+
+
+@pytest.mark.parametrize(
+    ("legs", "spine", "arms"),
+    [
+        (
+            ((-112, 22), (-67, 78)),
+            (-71, -76, -85, -52),
+            ((-13, -71, -69), (-9, -2, -11)),
+        ),
+        (
+            ((-117, 14), (-69, 79)),
+            (-81, -88, -71, -50),
+            ((-72, -47, -2), (7, -6, -72)),
+        ),
+    ],
+    ids=["forearm", "upper arm"],
+)
+def test_the_move_takes_no_arm_through_a_leg(legs, spine, arms):
+    """The shortest move that only minds the trunk takes the right arm into a thigh."""
+    stance = Stance(520, legs, spine, 0, -20, arms, None, depth=Depth(turn=(90, 78)))
+    assert audit(solve(stance)) == cross(solve(stance)) == []
+    result = steady(stance)
+    check(stance, result, 15)
+    assert cross(solve(result)) == []
 
 
 def test_a_knee_that_bends_back_is_put_right():

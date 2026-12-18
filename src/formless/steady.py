@@ -4,7 +4,7 @@ from dataclasses import replace
 from math import atan2, cos, degrees, hypot, inf, radians, sin
 
 from .mannequin import FLAT, Build, Depth, elbow, heading, solve
-from .sound import audit, margin, mix
+from .sound import audit, cross, margin, mix
 
 STRIDE = 2.0
 FINE = 1e-3
@@ -60,7 +60,12 @@ def steady(stance, least: float = 15.0, build: Build = FLAT):
     points = solve(stance, build)
     if margin(points) >= least:
         return stance
-    faults = {fault for fault in audit(points, build) if "反折" not in fault}
+
+    def wrong(found):
+        return {*audit(found, build), *cross(found, build)}
+
+    faults = {fault for fault in wrong(points) if "反折" not in fault}
+    peak = (margin(points), 0.0, 0.0)
 
     def room(dx, dz):
         """The margin after a move. None: a leg is too short. -inf: a new fault."""
@@ -68,9 +73,11 @@ def steady(stance, least: float = 15.0, build: Build = FLAT):
             found = solve(shift(stance, dx, dz, build, points), build)
         except ValueError:
             return None
-        return margin(found) if set(audit(found, build)) <= faults else -inf
-
-    peak = (margin(points), 0.0, 0.0)
+        got = margin(found)
+        # A move that is neither enough nor the best so far needs no check.
+        if got < min(least, peak[0]):
+            return got
+        return got if wrong(found) <= faults else -inf
 
     def trial(dx, dz):
         nonlocal peak
