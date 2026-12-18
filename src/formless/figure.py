@@ -1,0 +1,440 @@
+"""One set of outlines feeds both the silhouette and the pencil strokes."""
+
+from math import atan2, cos, hypot, pi, radians, sin
+from random import Random
+
+from PIL import Image, ImageChops, ImageDraw
+
+from .anatomy import add, arm, forward, grip, leg, normals, smooth, unit
+from .pose import Pose, between
+from .replay import Recording
+from .stances import GROUND, Stance
+from .stroke import Sample, Stroke
+
+S = 2
+SIZE = (1000, 1460)
+
+
+def gust(s: Stance) -> float:
+    """Wind strength from stride width and forward lean, 0.1 to 1."""
+    if s.breeze is not None:
+        return s.breeze
+    spread = abs(s.legs[0][0] - s.legs[1][0])
+    lean = max(0.0, -(s.spine[0] + s.spine[1]) / 2)
+    return min(1.0, max(0.1, 0.1 + (spread - 10) / 45 + lean / 120))
+
+
+def capsule(a, b, r0, r1, bulge=0.0, bow=0.0):
+    """Tapered segment with round ends; bow bends it toward its left normal."""
+    length = hypot(b[0] - a[0], b[1] - a[1]) or 1
+    d = unit(a, b)
+    n = (-d[1], d[0])
+    left, right = [], []
+    for i in range(13):
+        t = i / 12
+        k = sin(pi * t)
+        c = add(a, (length * t, d), (bow * length * k, n))
+        r = r0 + (r1 - r0) * t + bulge * k
+        left.append(add(c, (r, n)))
+        right.append(add(c, (-r, n)))
+    phi = atan2(d[1], d[0])
+
+    def cap(o, r, start):
+        return [
+            (o[0] + r * cos(start - pi * j / 6), o[1] + r * sin(start - pi * j / 6))
+            for j in range(1, 6)
+        ]
+
+    return left + cap(b, r1, phi + pi / 2) + right[::-1] + cap(a, r0, phi - pi / 2)
+
+
+def resample(pts, step=5.0, closed=True):
+    out = []
+    carry = 0.0
+    for a, b in zip(pts, pts[1:] + pts[:1] if closed else pts[1:]):
+        d = hypot(b[0] - a[0], b[1] - a[1])
+        while carry < d:
+            out.append(between(a, b, carry / d))
+            carry += step
+        carry -= d
+    return out
+
+
+def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
+    rng = Random(seed)
+    wind = gust(s)
+
+    def shoe(side):
+        a = side.ankle
+        foot = [
+            (a[0] + 13, a[1] - 8),
+            (a[0] + 19, GROUND - 37),
+            (side.heel[0] - 6, GROUND - 22),
+            (side.heel[0] - 6, GROUND),
+            (a[0] - 4, GROUND),
+            (a[0] - 22, GROUND - 5),
+            (a[0] - 49, GROUND),
+            (side.toe[0] + 8, GROUND),
+            (side.toe[0], GROUND - 9),
+            (side.toe[0] + 8, GROUND - 19),
+            (side.toe[0] + 35, GROUND - 22),
+            (side.toe[0] + 53, GROUND - 30),
+            (a[0] - 12, a[1] + 2),
+        ]
+        return [(x, min(y, GROUND)) for x, y in smooth(foot, n=4)]
+
+    c, w, pe = p.shoulders, p.waist, p.pelvis
+    u = unit(p.left.shoulder, p.right.shoulder)
+    uh = unit(p.left.hip, p.right.hip)
+    up = unit(w, c)
+    v = unit(w, pe)
+    rib = between(c, w, 0.55)
+    turn = max(0.0, min(1.0, (p.left.elbow[0] - p.left.shoulder[0]) / 100))
+    front = between(p.left.shoulder, c, 0.57 * turn)
+    half = [
+        lambda k, o: add(c, (25 * k * (1 - 0.6 * turn if k < 0 else 1), u), (46, up)),
+        lambda k, o: add(between(c, o, 0.5), (3 * k, u), (23, up)),
+        lambda k, o: add(o, (2 * k, u), (17, up)),
+        lambda k, o: add(o, (17 * k, u), (-5, up)),
+        lambda k, o: add(o, (13 * k, u), (-34, up)),
+        lambda k, o: add(rib, (72 * k + (16 * turn if k < 0 else 0), u)),
+        lambda k, o: add(w, (59 * k, uh)),
+        lambda k, o: add(p.side("left" if k < 0 else "right").hip, (36 * k, uh)),
+        lambda k, o: add(
+            p.side("left" if k < 0 else "right").hip, (22 * k, uh), (45, v)
+        ),
+    ]
+    torso = smooth(
+        [f(-1, front) for f in half]
+        + [add(pe, (50, v))]
+        + [f(1, p.right.shoulder) for f in half[::-1]]
+    )
+    neck = capsule(c, between(p.neck, p.head, 0.48), 29, 26)
+
+    hem_y = pe[1] + 178
+
+    def thigh_x(side):
+        t = (hem_y - side.hip[1]) / (side.knee[1] - side.hip[1])
+        return between(side.hip, side.knee, min(1.0, max(0.0, t)))[0]
+
+    xs = [thigh_x(p.left), thigh_x(p.right)]
+    xl, xr = min(xs) - 50 + 14 * wind, max(xs) + 46 + 105 * wind
+    phase = rng.uniform(0, 2 * pi)
+    hem = [
+        (
+            xl + (xr - xl) * t,
+            hem_y
+            - 58 * wind * t**1.6
+            + (5 + 9 * wind) * sin(4.2 * pi * t + phase) * (0.4 + 0.6 * t),
+        )
+        for t in (i / 10 for i in range(11))
+    ]
+    right_hip = add(p.right.hip, (40 + 22 * wind, uh))
+    skirt = smooth(
+        [add(w, (-44, uh)), add(p.left.hip, (-41, uh))]
+        + hem
+        + [add(between(right_hip, hem[-1]), (26 * wind, (1, 0))), right_hip]
+        + [add(w, (44, uh))]
+    )
+    folds = [
+        smooth(
+            [between(top, h, 0.32), add(between(top, h, 0.68), (9 * wind, (1, 0))), h],
+            False,
+        )
+        for i, h in enumerate(hem)
+        if i % 3 == 1
+        for top in [add(w, (44 * (i / 5 - 1), uh))]
+    ]
+
+    tilt = radians(s.pitch)
+
+    def loc(a, b):
+        return (
+            p.head[0] + a * cos(tilt) - b * sin(tilt),
+            p.head[1] + b * cos(tilt) + a * sin(tilt),
+        )
+
+    def oval(a, b, rx, ry):
+        return [
+            loc(a + rx * cos(i * pi / 24), b + ry * sin(i * pi / 24)) for i in range(48)
+        ]
+
+    profile = smooth(
+        [
+            loc(a, b)
+            for a, b in [
+                (-48, -54),
+                (-68, -28),
+                (-69, 0),
+                (-78, 19),
+                (-72, 26),
+                (-67, 47),
+                (-58, 69),
+                (-41, 71),
+                (9, 55),
+                (55, 10),
+                (38, -60),
+                (0, -77),
+            ]
+        ]
+    )
+    hair, locks = [oval(18, -19, 72, 79)], []
+    for j in range(4):
+        locks.append(
+            smooth(
+                [
+                    loc(a, b)
+                    for a, b in [
+                        (-62 + 6 * j, -31 - 9 * j),
+                        (-41 + 11 * j, -46 - 5 * j),
+                        (-12 + 10 * j, -6 - 8 * j),
+                        (24 + 8 * j, 24 - 8 * j),
+                        (44 + 6 * j, 53 - 5 * j),
+                    ]
+                ],
+                False,
+            )
+        )
+    strands = []
+    for i in range(9):
+        phi = radians(-53 + 93 * i / 8)
+        b = 72 * sin(phi)
+        q = loc(58 * cos(phi), b)
+        length = (215 + 95 * rng.random()) * (1 + 0.3 * wind) + (72 - b) * 0.75
+        aim = 74 * wind + rng.uniform(-9, 9)
+        ph = rng.uniform(0, 2 * pi)
+        steps = int(length / 10)
+        path = [q]
+        for k in range(steps):
+            t = k / steps
+            ease = min(1.0, t / 0.4)
+            a = radians(
+                aim * ease * ease * (3 - 2 * ease)
+                - 20 * wind * t * t
+                + (7 + 17 * wind) * t * sin(2 * pi * 1.25 * t + ph)
+            )
+            q = (q[0] + 10 * sin(a), q[1] + 10 * cos(a))
+            path.append(q)
+        left, right = [], []
+        for k, q in enumerate(path):
+            d = unit(path[max(k - 1, 0)], path[min(k + 1, steps)])
+            r = 19 * (1 - k / steps) ** 0.75 + 0.8
+            left.append((q[0] - d[1] * r, q[1] + d[0] * r))
+            right.append((q[0] + d[1] * r, q[1] - d[0] * r))
+        hair.append(left + right[::-1])
+        locks.append(path[steps // 4 : -2])
+        for fraction in (0.15, 0.36, 0.68, 0.84):
+            strands.append([between(l, r, fraction) for l, r in zip(left, right)][1:-2])
+
+    def raised(side):
+        return side.hand[1] < p.neck[1]
+
+    ahead = forward(p.left)
+    clasp, hold = grip(p.left, p.right), grip(p.right, p.left)
+    far, far_seams = arm(p.left, front, ahead, clasp)
+    near, near_seams = arm(p.right, p.right.shoulder, ahead, hold)
+    crossed = hold > 0.5 or (p.left.wrist[0] > c[0] and p.left.elbow[0] < c[0])
+    clasped = clasp > 0.5 and not crossed
+    up_far, up_near = raised(p.left), raised(p.right)
+    left_leg, right_leg = (
+        [*leg(side, forward(side)), shoe(side)] for side in (p.left, p.right)
+    )
+    split = 1 if crossed else 2 if clasped else 3
+    behind, over = ([], far) if up_far else (far[:split], far[split:])
+    near_top = up_near or crossed
+    groups = [
+        (0.5, behind, far_seams if len(behind) == 3 else []),
+        (0.55, left_leg, []),
+        (0.9, right_leg, []),
+        (0.8, [torso, neck, skirt], folds),
+        (0.85, [] if near_top else near, [] if near_top else near_seams),
+        (0.68, [profile, *hair], locks),
+        (0.7, over, far_seams if over else []),
+        (0.85, near if near_top else [], near_seams if near_top else []),
+    ]
+
+    mask = Image.new("L", (SIZE[0] * S, SIZE[1] * S), 0)
+    pen = ImageDraw.Draw(mask)
+    for _, parts, _ in groups:
+        for part in parts:
+            pen.polygon([(x * S, y * S) for x, y in part], 255)
+
+    def cover(parts):
+        im = Image.new("L", SIZE, 0)
+        d = ImageDraw.Draw(im)
+        for part in parts:
+            d.polygon(part, 255)
+        return im
+
+    def hidden(q, covers):
+        x, y = int(q[0]), int(q[1])
+        if not (2 <= x < SIZE[0] - 2 and 2 <= y < SIZE[1] - 2):
+            return True
+        return any(m.getpixel((x, y)) for m in covers)
+
+    strokes = []
+
+    def emit(run, weight):
+        i = 0
+        while len(run) - i >= 4:
+            n = rng.randint(26, 54)
+            if len(run) - i - n < 9:
+                n = len(run) - i
+            piece = run[i : i + n]
+            i += n - 3
+            m = len(piece) - 1
+            k = 1.5 * weight * rng.uniform(0.78, 1.08)
+            strokes.append(
+                Stroke(
+                    tuple(
+                        Sample(
+                            round(x * S + rng.uniform(-0.7, 0.7), 2),
+                            round(y * S + rng.uniform(-0.7, 0.7), 2),
+                            round(
+                                min(
+                                    1.0,
+                                    k
+                                    * g
+                                    * (0.2 + 0.8 * max(0.0, sin(pi * j / m)) ** 0.55),
+                                ),
+                                4,
+                            ),
+                            round(j * 0.005, 4),
+                        )
+                        for j, (x, y, g) in enumerate(piece)
+                    )
+                )
+            )
+
+    def trace(pts, closed, covers, weight, clip=None):
+        pts = resample(pts, 5.0, closed)
+        m = len(pts)
+        area = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1]))
+        turn = 1 if area > 0 else -1
+        marks = []
+        for i, q in enumerate(pts):
+            if hidden(q, covers) or (
+                clip is not None and not clip.getpixel((round(q[0]), round(q[1])))
+            ):
+                marks.append(None)
+                continue
+            a = pts[(i - 1) % m if closed else max(i - 1, 0)]
+            b = pts[(i + 1) % m if closed else min(i + 1, m - 1)]
+            d = unit(a, b)
+            shade = max(0.0, turn * (0.6 * d[1] - 0.8 * d[0])) if closed else 0.3
+            marks.append((q[0], q[1], 0.76 + 0.34 * shade))
+        if closed:
+            if None in marks:
+                k = marks.index(None)
+                marks = marks[k:] + marks[:k]
+            else:
+                marks.append(marks[0])
+        run = []
+        for mark in marks + [None]:
+            if mark:
+                run.append(mark)
+            else:
+                emit(run, weight)
+                run = []
+
+    skirt_pixels = cover([skirt])
+
+    def hatch(parts, occlusion, spacing, pressure, slope):
+        field = cover(parts)
+        points = [q for part in parts for q in part]
+        x0, x1 = min(q[0] for q in points), max(q[0] for q in points)
+        offsets = [y - slope * x for x, y in points]
+        for b in range(int(min(offsets)), int(max(offsets)), spacing):
+            y = slope * x0 + b + rng.uniform(-1.2, 1.2)
+            trace(
+                [(x0, y), (x1, y + (x1 - x0) * slope + rng.uniform(-6, 6))],
+                False,
+                (occlusion,),
+                pressure,
+                field,
+            )
+
+    joint = cover([torso])
+    cap = cover(
+        [
+            capsule(side.shoulder, between(side.shoulder, side.elbow, 0.16), 23, 21)
+            for side in (p.left, p.right)
+        ]
+    )
+    shoulder_mask = ImageChops.darker(joint, cap)
+    for g, (weight, parts, lines) in enumerate(groups):
+        later = cover([q for _, ps, _ in groups[g + 1 :] for q in ps])
+        for i, part in enumerate(parts):
+            others = cover(parts[:i] + parts[i + 1 :])
+            covers = (later, others)
+            if part is near[0] or part is far[0]:
+                covers += (shoulder_mask,)
+            if behind and parts is over and i == 0:
+                covers += (cover(behind[-1:]),)
+            trace(part, True, covers, weight)
+            if part is near[0] or part is far[0]:
+                origin, elbow = (
+                    (p.right.shoulder, p.right.elbow)
+                    if part is near[0]
+                    else (front, p.left.elbow)
+                )
+                along, normal = normals(origin, elbow, ahead)
+                mid = between(origin, elbow, 0.5)
+                seam = smooth(
+                    [
+                        add(mid, (x, normal), (y, along))
+                        for x, y in [(-28, -1), (-7, 5), (12, 4), (28, -1)]
+                    ],
+                    False,
+                )
+                trace(seam, False, covers, weight, cover([part]))
+        if lines is locks:
+            field = cover(hair)
+            for i in range(25):
+                t = i / 24
+                arc = smooth(
+                    [
+                        loc(-60 + 39 * t, -39 - 47 * t),
+                        loc(-40 + 64 * t, -52 - 38 * t),
+                        loc(1 + 63 * t, -11 - 52 * t),
+                        loc(37 + 51 * t, 29 - 41 * t),
+                        loc(50 + 33 * t, 51 - 14 * t),
+                    ],
+                    False,
+                )
+                trace(arc, False, (later,), rng.uniform(0.32, 0.55), field)
+            for strand in strands:
+                trace(strand, False, (later,), rng.uniform(0.26, 0.46), field)
+        if lines is folds:
+            collar = smooth(
+                [
+                    add(c, (x, u), (y, up))
+                    for x, y in [(-35, -9), (-19, -22), (14, -9), (39, 20)]
+                ],
+                False,
+            )
+            trace(collar, False, (later,), 0.7, joint)
+            hatch([skirt], later, 7, 0.27, -1.85)
+            belt = [add(w, (k, uh), (8 - 0.002 * k * k, v)) for k in range(-58, 59, 4)]
+            for dy in (0, 9):
+                trace([(x, y + dy) for x, y in belt], False, (later,), 0.58, joint)
+        for side, leg_parts in [(p.left, left_leg), (p.right, right_leg)]:
+            if parts is leg_parts:
+                hatch([parts[-1]], later, 4, 0.54, -0.8)
+                a = side.ankle
+                trace(
+                    [(a[0] - 18, a[1] + 6), (a[0], a[1] + 12), (a[0] + 18, a[1] + 4)],
+                    False,
+                    (later,),
+                    0.68,
+                )
+        for line in lines:
+            trace(
+                line,
+                False,
+                (later,),
+                weight * 0.62,
+                skirt_pixels if lines is folds else None,
+            )
+
+    return mask, Recording(mask.size, tuple(strokes), 16, seed)

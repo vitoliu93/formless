@@ -1,0 +1,122 @@
+# 无相 · Formless
+
+核心目标是准确表示人物结构和动作。当前支持可编辑的二维站姿和单一三维姿态的多机位对照，已对照两张真人照片，尚未用留出样本验证准确性。剪影和铅笔稿用于检查姿态，艺术风格属于可选扩展。
+
+[引擎需求与进度](docs/requirements.md) · [技术方案](docs/design.md)
+
+先看[二维站姿](#等待眺望迎风)和[姿态编辑](#调整一个姿态)。
+
+## 三维骨架与摄像机
+
+[抬手触额五机位动画](docs/lift.md)：运行 `uv run python -m formless.lift_movie`。
+
+新版[肩带、脊柱与双手对照](docs/body.md)：运行 `uv run python -m formless.body_study`。原版入口保留。
+
+在 macOS 运行 `uv run python -m formless.views`。打开 `output/camera/five.png`。下排为原投影局部放大三倍，绿色标记始终置顶，不能用标记判断遮挡。前臂长度按单个 470 × 900 视窗计算。
+
+[三维骨架](src/formless/rig3d.py)用毫米记录固定姿态。人物左手食指末端位于头部椭球的额部。正面相机在 +Z，Y 为水平环绕角，P 为俯仰角，单位为度。五个机位距目标 3550 毫米，焦距 1550 像素。[摄像机](src/formless/camera.py)输出像素坐标和轴向深度。`output/camera/pose.json` 保存一份空间坐标及五组投影。骨架为手设示例，不是从单张照片反算。线框透视可见，按图元深度近似遮挡，未做人体表面碰撞检测。
+
+## 真人对照
+
+在 macOS 上运行 `uv run python -m formless.reference`。首次运行从 Pexels 下载两张照片，核对 SHA-256 后缓存。打开 `output/reference/late.png` 和 `wind.png`。逐点偏差、对齐参数和未加接触约束的迎风预设见同目录的 `report.json`。详见[参考图与标注口径](docs/reference.md)。
+
+## 试笔
+
+安装 uv 后，在仓库根目录运行：
+
+```sh
+uv run formless
+uv run pytest
+```
+
+第一条命令生成 `output/study.png`。第二条命令检查笔迹和压感。首次运行时 uv 会准备 Python 和依赖，不需要安装 MyPaint。
+
+试笔图使用同一条曲线，分别以恒定压力、先重后轻、先轻后重绘制。参考画笔只模拟线宽变化，不模拟石墨、纸纹或颜料。
+
+- [试笔动作](src/formless/study.py)
+- [笔迹与参考画笔](src/formless/stroke.py)
+
+## 同一组笔迹，两支笔
+
+在 macOS 上准备好 C 编译器、pkg-config 和 libmypaint 1.6。项目内附 David Revoy 的 [2B 铅笔预设](https://github.com/mypaint/mypaint-brushes/blob/master/brushes/deevad/2B_pencil.myb)（CC0，取自 mypaint-brushes 2.0.2），不需要安装 MyPaint 应用。
+
+```sh
+brew install pkgconf libmypaint
+uv run formless-compare
+uv run --with numpy examples/gesture.py
+uv run formless-compare output/gesture.json --out output/gesture
+```
+
+打开 `output/comparison/pair.png` 看试笔，打开 `output/gesture/pair.png` 看人物。左侧是 Pillow 实心圆笔，右侧是 libmypaint 2B。试笔图从上到下是逐渐加压的点和断线、减压与加压长弧、急转与分别叠画一至三遍的排线。
+
+两个目录都保存了 `strokes.json`、`reference.png`、`2b.png` 和缩略图 `preview.png`。直接回放不需要 NumPy：
+
+```sh
+uv run formless-compare output/gesture/strokes.json --out output/replay
+```
+
+只有 2B 绘制需要原生工具。缺少原生依赖时，`uv run formless` 仍可用，测试会跳过原生用例。人物示例用手工坐标合成轨迹，不是人体骨架生成器。
+
+## 风中少女：骨架、重心和动态线
+
+```sh
+uv run formless-pose examples/wind.json
+uv run formless-pose examples/wind.json --sketch output/gesture/2b.png
+```
+
+第一条命令只需要关节标注。第二条命令用上节的 2B 稿作底图。打开 `output/pose/board.png` 看三联图。重心和两条轴线的角度在 `balance.json` 中。动态线保存在 `action.json`，可用 `formless-compare` 回放。
+
+编辑 `examples/wind.json` 可以移动关节。改标注时先用第一条命令：底图是固定的，不会跟随关节变形。
+
+## 等待、眺望、迎风
+
+```sh
+uv run formless-stances
+uv run formless-stances --figures
+```
+
+第一条命令生成骨架对照图 `output/stances/board.png`。红线概括动作，青线标出肩和骨盆的倾斜方向。重心投影保存在 `balance.json` 中。第二条命令还生成剪影 `silhouettes.png` 和铅笔稿 `pencils.png`，需要上面的 libmypaint 环境。用 `--out` 指定不同目录可保留多次试画。
+
+每个姿态也有一张检查图。打开 `output/stances/wind-study.png`，从左到右看动态线、重心投影和速写。红色实线概括动作，红色虚线从估算重心垂直落到地面。绿色粗线是两只脚的接地段，细线是它们之间的支撑范围。投影落在范围内不代表真实受力正确。
+
+### 调整一个姿态
+
+运行第一条命令后，复制 `output/stances/wind-stance.json`，修改副本中的角度。以迎风为例：
+
+```sh
+uv run formless-stances --stance output/stances/wind-stance.json --reach left:temple --figures --out output/adjusted
+uv run formless-compare output/adjusted/custom-strokes.json --out output/replay
+```
+
+打开 `output/adjusted/custom-study.png`。调整后的参数在 `custom-stance.json`。再次编辑时用不同的 `--out`，避免覆盖输入。去掉 `--figures` 只检查骨架，无需 libmypaint。每次试画用新目录，未生成的文件不会自动清理。
+
+| 参数 | 含义 |
+| --- | --- |
+| `hip_x` | 骨盆中心横坐标，画面宽 1000、高 1460 |
+| `spine` | 从下到上的四段方向，相对竖直向上，向右为正 |
+| `legs`、`arms` | 第一组为 left，第二组为 right。分别填大腿、小腿和上臂、前臂、手掌的绝对方向，相对竖直向下，向右为正 |
+| `pitch`、`shoulders` | 头部正值抬起；肩线正值向右下倾斜。所有角度以度为单位 |
+| `lead` | 动态线落向 left、right 或 null（双脚之间）。不改变实际接地范围 |
+| `breeze` | 0 至 1 的向右风力，null 表示根据姿态估算 |
+
+`--reach 左右侧:目标` 让指定手的末端碰到太阳穴（temple）、另一侧手腕（wrist）或另一侧手肘（elbow）。例如静候用 `right:wrist`，迟了用 `right:elbow`。手掌方向不变，够不到就报错。修改姿态后需再次传入 `--reach` 才会重新计算接触点。
+
+运行 `uv run python examples/reach.py`，打开 `output/phase2/reach/contact.png` 对比迎风时的三个抬头角度。程序只改颈部和头部角度，再解出手臂角度，没有手绘补线。
+
+仅 `*-stance.json` 是可编辑参数。`wind.json` 记录解算后的关节点，供 `formless-pose` 读取。`wind-action.json` 和 `wind-strokes.json` 分别记录动态线和整幅速写，供 `formless-compare` 回放。
+
+## 等待的三个瞬间
+
+```sh
+uv run formless-stances --waiting --figures
+```
+
+打开 `output/waiting/pencils.png` 对比静候、是你吗、迟了。三种姿态使用同一副骨架和同一档风力。调整 [WAITING](src/formless/stances.py) 的关节角度可改变动作。去掉 `--figures` 只生成骨架和动态线。
+
+## 迟了 · 单幅精修
+
+运行 `uv run python -m formless.late`。打开 `output/late/pair.png` 对照原稿和精修稿。左图优先读取 `output/waiting/late-2b.png`。右图以原姿态为参照，单独编排轮廓、排线、笔压和时间，不随骨架参数自动变化。可用 `uv run formless-compare output/late/study.json --out output/late/replay` 回放。
+
+## 迟了 · 写意稿
+
+运行 `uv run python -m formless.late_free`。打开 `output/late-free/pair.png` 对比精修稿和写意稿。每次调用 `line` 画一笔，首个参数逐点指定笔压，0 表示提笔，9 表示满压。
