@@ -6,7 +6,7 @@ toward the viewer. docs/intent.md is the contract.
 
 import itertools
 from dataclasses import dataclass, replace
-from math import cos, dist, hypot, pi, radians, sin
+from math import cos, dist, hypot, pi, radians, sin, sqrt
 
 from .hands import ARM, SKIN, tuck
 from .mannequin import FLAT, Build, Depth, aim, lay, solve, spin
@@ -24,8 +24,12 @@ PLACES = (
     *LEGWARD,
 )
 GRIP = ARM + SKIN
+JAW = 76
+"""From the centre of the head down to the end of the jaw, as the head is drawn."""
 SLACK = 25
 """Wrists that bend less than this are equally good. Then the elbow decides."""
+PROP = 50
+"""The same for a wrist that holds the jaw up: it bends back."""
 THICK = {"shoulder": 12, "elbow": 9, "wrist": 5, "hip": 26, "knee": 16}
 """Radius of the bone that starts at each joint."""
 
@@ -127,7 +131,10 @@ def fits(stance, points, side, hand, build):
             return touches and dot(out, beside) > 0
         case "cheek":
             return (
-                touches and out[1] < 0 and dot(out, face) > 0 and dot(out, beside) > 0
+                45 <= -out[1] <= 85
+                and dot(out, face) > 0
+                and dot(out, beside) > 0
+                and points[f"{side}.elbow"][1] < points[f"{side}.shoulder"][1]
             )
         case "hip":
             return (
@@ -160,16 +167,24 @@ def spots(stance, points, side, hand, build):
             ):
                 away = x * (build.trunk + SKIN + lift)
                 yield plus(pelvis, (away, y, s * z)), (x, 0, 0)
-        case "brow" | "temple" | "cheek":
+        case "brow" | "temple":
             face, beside = ways(stance, side)
             ahead, aside, up = {
                 "brow": ((0.7, 0.85), (0.1, 0.3, 0.5), (0.3, 0.45, 0.6)),
                 "temple": ((0.1, 0.3, 0.5), (0.8,), (0.05, 0.2, 0.35)),
-                "cheek": ((0.4, 0.6, 0.8), (0.4, 0.6, 0.8), (-0.3, -0.5, -0.7)),
             }[hand.place]
             for f, c, u in itertools.product(ahead, aside, up):
                 n = unit(plus(plus((0, u, 0), face, f), beside, c))
                 yield plus(points["head"], n, hypot(*build.temple) + SKIN), n
+        case "cheek":
+            face, beside = ways(stance, side)
+            wide = build.temple[0]
+            for low, turn in itertools.product((0.6, 0.7, 0.8, 0.9), (20, 40, 60, 80)):
+                a, flat = radians(turn), sqrt(1 - low * low)
+                level = plus(tuple(cos(a) * c for c in face), beside, sin(a))
+                on = plus((0, -JAW * low, 0), level, wide * flat)
+                n = unit(plus((0, -low / JAW, 0), level, flat / wide))
+                yield plus(plus(points["head"], on), n, SKIN), n
         case "hip":
             axis = unit(minus(waist, pelvis))
             for t, a in itertools.product((0.3, 0.5, 0.7, 0.9), range(-60, 61, 20)):
@@ -252,6 +267,17 @@ def strain(points, side):
     return upper[1] - 0.5 * out + 3 * max(0, -out) + 3 * max(0, upper[0] - 0.6)
 
 
+def cost(points, side, hand):
+    """How awkward the arm is. The lowest cost wins."""
+    elbow, wrist, tip = (points[f"{side}.{k}"] for k in ("elbow", "wrist", "hand"))
+    turn = bend(elbow, wrist, tip)
+    if hand.place != "cheek":
+        return max(turn, SLACK) / 40 + strain(points, side)
+    rise = unit(minus(wrist, elbow))[1]
+    above = (middle(points, side)[1] - points["head"][1]) / 10
+    return max(turn, PROP) / 40 + strain(points, side) - 3 * rise + above
+
+
 def retreat(move, stance, side, target, build):
     """Make the move. If the arm is too short, stop on the way to the target."""
     shoulder = solve(stance, build)[f"{side}.shoulder"]
@@ -314,7 +340,7 @@ def known(stance, side, hand, back, build):
 def search(stance, side, hand, build, met):
     """Try every spot with every direction of the elbow.
 
-    Keep the straightest wrist that does not cost an awkward elbow.
+    Keep the arm with the lowest cost.
     """
     i, s = SIDES.index(side), outward(side)
     arms, leans = list(stance.arms), list(stance.depth.arms)
@@ -323,10 +349,10 @@ def search(stance, side, hand, build, met):
         stance, arms=tuple(arms), depth=replace(stance.depth, arms=tuple(leans))
     )
     points = solve(stance, build)
-    pushes = [
-        (x, y, s * z)
-        for x, y, z in itertools.product((0, -200, 200), (0, 200), (0, 200))
-    ]
+    ways_out = (0, -200, 200), (0, 200), (0, 200)
+    if hand.place == "cheek":
+        ways_out = ((0, -200, 200),) * 3
+    pushes = [(x, y, s * z) for x, y, z in itertools.product(*ways_out)]
     best = None
     for (palm, normal), push in itertools.product(
         spots(stance, points, side, hand, build), pushes
@@ -336,8 +362,7 @@ def search(stance, side, hand, build, met):
         except ValueError:
             continue
         found = solve(tried, build)
-        turn = bend(*(found[f"{side}.{k}"] for k in ("elbow", "wrist", "hand")))
-        score = max(turn, SLACK) / 40 + strain(found, side)
+        score = cost(found, side, hand)
         if (best is None or score < best[0]) and sound(tried, side, hand, build, met):
             best = score, tried
     if best is None:
