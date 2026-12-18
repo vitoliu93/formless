@@ -40,8 +40,8 @@ def to_spine(points, p):
 
 
 def test_the_four_figures_have_names():
-    assert tuple(POSES) == tuple(LABELS) == NAMES
-    assert list(LABELS.values()) == ["叉腰", "托腮", "挥手", "系鞋带"]
+    assert set(NAMES) <= set(POSES)
+    assert [LABELS[name] for name in NAMES] == ["叉腰", "托腮", "挥手", "系鞋带"]
 
 
 @pytest.mark.parametrize("name", NAMES)

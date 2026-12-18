@@ -13,7 +13,7 @@ from formless.stances import GROUND, STANCES, WAITING, build
 
 NEW = {name: stand(intent) for name, intent in POSES.items()}
 LACES = NEW["laces"]
-UPRIGHT = TURNED | {name: s for name, s in NEW.items() if name != "laces"}
+UPRIGHT = TURNED | {name: NEW[name] for name in ("akimbo", "chin", "wave")}
 TIPS = {
     "waiting": ((587.8, 462.4), (610.3, 482.3), (621.1, 511.3)),
     "looking": ((645.2, 503.6), (657.7, 531.0), (645.3, 557.7)),

@@ -142,7 +142,8 @@ def export(out, name, images, labels, paper=PAPER):
     page = board(images, paper, labels)
     page.save(out / f"{name}.png")
     preview = "preview" if name == "board" else f"{name}-preview"
-    page.resize((1500, 790), Image.Resampling.LANCZOS).save(out / f"{preview}.png")
+    half = (page.width // 2, page.height // 2)
+    page.resize(half, Image.Resampling.LANCZOS).save(out / f"{preview}.png")
     print((out / f"{name}.png").resolve())
 
 
@@ -232,7 +233,12 @@ def main():
             name = "poses"
             if not POSES:
                 parser.error("poses.py 的 POSES 是空的，没有姿态可画")
-            presets = {key: stand(intent) for key, intent in POSES.items()}
+            presets = {}
+            for key, intent in POSES.items():
+                try:
+                    presets[key] = stand(intent)
+                except ValueError as exc:
+                    parser.error(f"{key}：{exc}")
         if args.stance:
             name = "custom"
             stance = load_stance(args.stance)

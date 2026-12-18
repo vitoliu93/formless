@@ -82,7 +82,8 @@ def steady(stance: Stance, least: float = 15.0, build: Build = FLAT) -> Stance
 
 - 必须：结果通过 `audit` 和 `cross`，重心余量不小于 `least`。
 - 必须：站稳之后每只手仍满足上表。站稳把手带离位置时，在移动后的身体上重摆两只手。
-- 做不到时抛 `ValueError`，消息写明哪只手、哪个位置。
+- 做不到时抛 `ValueError`。手摆不到时消息写明哪只手、哪个位置；站不稳时写明能达到的余量；有穿模或关节问题时写明是哪一处。
+- `formless-stances --poses` 报错时在消息前写上姿态名。
 
 ### `cross`
 

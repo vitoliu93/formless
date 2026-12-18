@@ -35,3 +35,34 @@ def test_no_figures_is_an_error(monkeypatch, tmp_path, capsys):
     with pytest.raises(SystemExit):
         run(monkeypatch, tmp_path, {}, {})
     assert "POSES 是空的" in capsys.readouterr().err
+
+
+def test_a_figure_that_cannot_stand_is_named(monkeypatch, tmp_path, capsys):
+    from formless.intent import Hand, Intent
+    from formless.stances import Stance
+
+    body = Stance(
+        520,
+        ((-109, 6), (-56, 70)),
+        (-69, -79, -76, -50),
+        0,
+        -20,
+        ((-30, -40, -40),) * 2,
+        None,
+    )
+    with pytest.raises(SystemExit):
+        run(
+            monkeypatch, tmp_path, {"squat": Intent(body, Hand("hip"), Hand("hip"))}, {}
+        )
+    assert "squat：站不稳" in capsys.readouterr().err
+
+
+def test_the_preview_keeps_the_shape_of_the_board(monkeypatch, tmp_path):
+    run(monkeypatch, tmp_path, POSES, poses.LABELS)
+    for name in ("board", "pencils"):
+        full = Image.open(tmp_path / f"{name}.png")
+        small = "preview" if name == "board" else f"{name}-preview"
+        assert Image.open(tmp_path / f"{small}.png").size == (
+            full.width // 2,
+            full.height // 2,
+        )
