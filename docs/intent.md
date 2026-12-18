@@ -14,17 +14,17 @@
 @dataclass(frozen=True)
 class Hand:
     place: str = "free"
-    of: str | None = None      # knee、foot 用：碰哪一侧的腿，缺省为同侧
+    of: str | None = None  # knee、foot 用：碰哪一侧的腿，缺省为同侧
 
 
 @dataclass(frozen=True)
 class Intent:
-    body: Stance               # 侧面读法的身体：legs、spine、shoulders、pitch、hip_x、lead、breeze
+    body: Stance  # 侧面读法的身体：legs、spine、shoulders、pitch、hip_x、lead、breeze
     left: Hand = Hand()
     right: Hand = Hand()
-    look: float = 55           # 转身之后头的朝向：90 侧脸朝画面左，0 正对观察者
-    view: float = 35           # 整个人转向观察者的角度
-    twist: float = 12          # 肩比骨盆多向观察者打开的角度
+    look: float = 55  # 转身之后头的朝向：90 侧脸朝画面左，0 正对观察者
+    view: float = 35  # 整个人转向观察者的角度
+    twist: float = 12  # 肩比骨盆多向观察者打开的角度
 ```
 
 `body` 是一个不带 `depth` 的 `Stance`。它的 `arms` 只在 `place="free"` 时使用。
