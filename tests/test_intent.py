@@ -1,0 +1,308 @@
+import itertools
+import json
+import re
+import subprocess
+import sys
+from dataclasses import replace
+from math import cos, dist, hypot, radians, sin
+from pathlib import Path
+
+import pytest
+
+from formless import intent
+from formless.intent import Hand, Intent, arrange, pose
+from formless.mannequin import FLAT, solve, spin
+from formless.sound import audit, bend, gap, mix, reach
+from formless.stances import STANCES, WAITING, Stance
+
+BASELINE = json.loads((Path(__file__).parent / "data/turned_baseline.json").read_text())
+FOLDED = Hand("upper_arm")
+SIX = {
+    "waiting": (Hand(), Hand(), 70),
+    "looking": (Hand("wrist"), Hand("behind"), 85),
+    "wind": (Hand("brow"), Hand(), 75),
+    "quiet": (Hand("front"), Hand("wrist"), 60),
+    "hope": (Hand(), Hand(), 70),
+    "late": (FOLDED, FOLDED, 65),
+}
+STAND = Stance(
+    520,
+    ((-6, 2), (-2, 6)),
+    (0, -2, -8, -8),
+    0,
+    -5,
+    ((0, -40, -40), (0, -40, -40)),
+    None,
+)
+CROUCH = Stance(
+    520,
+    ((-100, 30), (-96, 34)),
+    (-60, -75, -75, -40),
+    0,
+    -20,
+    ((-30, -40, -40), (-30, -40, -40)),
+    None,
+)
+KNEEL = replace(CROUCH, legs=((-110, 10), (-60, 70)), spine=(-70, -80, -80, -50))
+SIDES = ("left", "right")
+RADII = {"shoulder": 12, "elbow": 9, "wrist": 5, "hip": 26, "knee": 16}
+
+
+def other(side):
+    return "right" if side == "left" else "left"
+
+
+FREE = Hand()
+
+
+def two(side, mine, its=FREE):
+    return {side: mine, other(side): its}
+
+
+def minus(a, b):
+    return tuple(p - q for p, q in zip(a, b, strict=True))
+
+
+def dot(a, b):
+    return sum(p * q for p, q in zip(a, b, strict=True))
+
+
+def palm(points, side):
+    return mix(points[f"{side}.wrist"], points[f"{side}.hand"], 0.5)
+
+
+def to_spine(points, p):
+    names = ("pelvis", "waist", "chest")
+    return min(reach(p, points[a], points[b]) for a, b in itertools.pairwise(names))
+
+
+def check(aim, points, side):
+    """The contract's table, written apart from the solver."""
+    hand = getattr(aim, side)
+    p, pelvis, head = palm(points, side), points["pelvis"], points["head"]
+    h = radians(aim.look + aim.view)
+    out = minus(p, head)
+    ahead = dot(out, (-sin(h), 0, cos(h)))
+    beside = dot(out, (cos(h), 0, sin(h))) * (1 if side == "right" else -1)
+    skin, part = gap(points, p)
+    joint = other(side)
+    leg = hand.of or side
+    if hand.place == "front":
+        assert p[0] < pelvis[0] and abs(p[1] - pelvis[1]) <= 80
+    elif hand.place == "behind":
+        assert p[0] > pelvis[0] and abs(p[1] - pelvis[1]) <= 80
+    elif hand.place == "brow":
+        assert part == "头" and 5 <= skin <= 7 and out[1] > 0 and ahead > 0
+    elif hand.place == "temple":
+        assert part == "头" and 5 <= skin <= 7 and beside > 0
+    elif hand.place == "cheek":
+        assert (
+            part == "头" and 5 <= skin <= 7 and out[1] < 0 and ahead > 0 and beside > 0
+        )
+    elif hand.place == "hip":
+        assert part == "躯干" and 4 <= skin <= 8
+        assert pelvis[1] <= p[1] <= points["waist"][1]
+        elbow, wrist = points[f"{side}.elbow"], points[f"{side}.wrist"]
+        assert to_spine(points, elbow) > to_spine(points, wrist)
+    elif hand.place in ("wrist", "elbow"):
+        assert 22 <= dist(p, points[f"{joint}.{hand.place}"]) <= 30
+    elif hand.place == "upper_arm":
+        bone = points[f"{joint}.shoulder"], points[f"{joint}.elbow"]
+        assert 20 <= reach(p, *bone) <= 24
+    elif hand.place == "knee":
+        assert 14 <= dist(p, points[f"{leg}.knee"]) <= 30
+    elif hand.place == "foot":
+        bone = points[f"{leg}.ankle"], points[f"{leg}.toe"]
+        assert 14 <= reach(p, *bone) <= 30
+
+
+def span(points, a, b):
+    """Distance between two bones."""
+    (p, q), (r, s) = ([points[k] for k in bone] for bone in (a, b))
+    return min(
+        *(reach(mix(p, q, i / 16), r, s) for i in range(17)),
+        *(reach(mix(r, s, i / 16), p, q) for i in range(17)),
+    )
+
+
+def bones(side, names):
+    return [
+        ((f"{side}.{a}", f"{side}.{b}"), RADII[a]) for a, b in itertools.pairwise(names)
+    ]
+
+
+ARM = ("shoulder", "elbow", "wrist", "hand")
+
+
+def solved(aim):
+    """Arrange the figure and check all that every figure must meet."""
+    points = solve(arrange(aim))
+    assert audit(points) == []
+    for side in SIDES:
+        check(aim, points, side)
+        hand = getattr(aim, side)
+        arm = [points[f"{side}.{k}"] for k in ("elbow", "wrist", "hand")]
+        assert bend(*arm) <= 80
+        assert min(p[1] for p in arm) >= 0
+        if hand.place == "free":
+            continue
+        rest = [b for leg in SIDES for b in bones(leg, ("hip", "knee", "ankle"))]
+        rest += bones(other(side), ARM)
+        for (a, r), (b, q) in itertools.product(bones(side, ARM), rest):
+            assert span(points, a, b) >= 0.6 * (r + q) - 1, (a, b)
+    return points
+
+
+@pytest.mark.parametrize("name", SIX)
+def test_the_six_figures_keep_their_joints(name):
+    left, right, look = SIX[name]
+    points = solve(pose(Intent((STANCES | WAITING)[name], left, right, look)))
+    assert points.keys() == BASELINE[name].keys()
+    assert max(dist(points[k], BASELINE[name][k]) for k in points) <= 2
+    assert audit(points) == []
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize(
+    "place", ["free", "front", "behind", "brow", "temple", "cheek", "hip"]
+)
+def test_one_hand_on_a_standing_body(side, place):
+    solved(Intent(STAND, **two(side, Hand(place))))
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("place", ["knee", "foot"])
+def test_one_hand_on_the_leg_of_a_crouching_body(side, place):
+    solved(Intent(CROUCH, **two(side, Hand(place))))
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_one_hand_on_the_other_knee(side):
+    solved(Intent(CROUCH, **two(side, Hand("knee", other(side)))))
+
+
+def test_a_hand_does_not_go_into_the_bend_of_the_knee():
+    body = replace(CROUCH, legs=((-100, 30),) * 2, spine=(-60, -70, -70, -50))
+    points = solved(Intent(body, left=Hand("knee", "right")))
+    assert palm(points, "left")[0] < points["right.knee"][0] + 5
+
+
+def test_a_hand_at_the_foot_stays_above_the_ground():
+    ahead = ((-90, -100, -100),) * 2
+    low = replace(KNEEL, spine=(-80, -95, -95, -60), arms=ahead)
+    solved(Intent(low, right=Hand("foot")))
+
+
+def test_both_hands_tie_one_shoe():
+    solved(Intent(KNEEL, Hand("foot", "left"), Hand("foot", "left")))
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("its", ["free", "front", "behind"])
+@pytest.mark.parametrize("place", ["wrist", "elbow", "upper_arm"])
+def test_one_hand_on_the_other_arm(side, place, its):
+    solved(Intent(STAND, **two(side, Hand(place), Hand(its))))
+
+
+@pytest.mark.parametrize("body", [STAND, CROUCH], ids=["stand", "crouch"])
+def test_folded_arms(body):
+    points = solved(Intent(body, FOLDED, FOLDED))
+    fore = [(f"{side}.elbow", f"{side}.wrist") for side in SIDES]
+    assert span(points, *fore) >= 16
+
+
+@pytest.mark.parametrize("place", ["front", "behind", "hip", "temple"])
+def test_both_hands_at_the_same_place(place):
+    solved(Intent(STAND, Hand(place), Hand(place)))
+
+
+@pytest.mark.parametrize("look", [20, 55, 90])
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("place", ["brow", "temple", "cheek"])
+def test_the_hand_follows_the_head(place, side, look):
+    solved(Intent(STAND, **two(side, Hand(place)), look=look))
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("place", ["front", "behind"])
+def test_the_place_does_not_depend_on_the_arms_of_the_body(place, side):
+    raised = replace(STAND, arms=((-100, -100, -100),) * 2)
+    solved(Intent(raised, **two(side, Hand(place))))
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_a_free_arm_comes_out_of_the_body(side):
+    body = replace(STAND, spine=(-15, -20, -15, -10), arms=((20, 20, 20),) * 2)
+    solved(Intent(body, twist=40))
+    i = SIDES.index(side)
+    arms = list(STAND.arms)
+    arms[i] = (0, -175, -175)
+    with pytest.raises(ValueError, match=f"{'左右'[i]}手摆不到 free"):
+        arrange(Intent(replace(STAND, arms=tuple(arms))))
+
+
+@pytest.mark.parametrize(("side", "label"), [("left", "左"), ("right", "右")])
+@pytest.mark.parametrize("place", ["knee", "foot"])
+def test_a_hand_out_of_reach_is_named(side, label, place):
+    with pytest.raises(ValueError, match=f"{label}手摆不到 {place}"):
+        arrange(Intent(STAND, **two(side, Hand(place))))
+
+
+def test_folded_arms_out_of_reach_are_named():
+    body = replace(STAND, spine=(-85, -85, -85, -85))
+    with pytest.raises(ValueError, match="左手和右手摆不到 upper_arm"):
+        arrange(Intent(body, FOLDED, FOLDED))
+
+
+def test_folded_arms_that_do_not_meet_the_contract_are_refused():
+    build = replace(FLAT, arm=(170, 150, 66))
+    with pytest.raises(ValueError, match="左手和右手摆不到 upper_arm"):
+        arrange(Intent(STAND, FOLDED, FOLDED), build)
+
+
+def test_bad_hands_are_refused():
+    with pytest.raises(ValueError, match="右手的位置未知：nose"):
+        arrange(Intent(STAND, right=Hand("nose")))
+    with pytest.raises(ValueError, match="左手 knee 的 of"):
+        arrange(Intent(CROUCH, Hand("knee", "both")))
+    with pytest.raises(ValueError, match="左手 wrist 和右手 elbow 互相依赖"):
+        arrange(Intent(STAND, Hand("wrist"), Hand("elbow")))
+
+
+def test_a_body_that_falls_over_is_refused():
+    with pytest.raises(ValueError, match="左手 free、右手 free .*重心在双脚之外"):
+        arrange(Intent(replace(STAND, spine=(-60, -60, -60, -60))))
+
+
+def test_pose_turns_the_arranged_figure():
+    aim = Intent(STAND, Hand("hip"), Hand("cheek"), look=40, view=50, twist=5)
+    assert pose(aim) == spin(arrange(aim), -50)
+    assert arrange(aim).depth.turn == (90, 85)
+    assert arrange(aim).depth.head == 90
+
+
+@pytest.mark.parametrize("place", ["front", "brow", "cheek", "hip", "elbow"])
+def test_another_build(place):
+    build = replace(FLAT, arm=(170, 150, 66), trunk=56, temple=(60, 40))
+    aim = Intent(STAND, Hand(place))
+    stance = arrange(aim, build)
+    points = solve(stance, build)
+    assert audit(points, build) == []
+    assert pose(aim, build) == spin(stance, -35, build)
+    if place in ("brow", "cheek"):
+        assert dist(palm(points, "left"), points["head"]) == pytest.approx(
+            hypot(60, 40) + 6, abs=1
+        )
+
+
+def test_the_module_knows_no_figure_and_solves_nothing_at_import():
+    source = Path(intent.__file__).read_text()
+    assert not re.search("|".join(SIX), source)
+    code = """
+import formless.space
+import formless.mannequin as m
+def stop(*a, **k): raise SystemExit("solved at import")
+m.solve = m.aim = m.lay = m.spin = stop
+import formless.intent
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
