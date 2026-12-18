@@ -6,10 +6,11 @@ import pytest
 from PIL import ImageFilter
 
 from formless.figure import figure
+from formless.hands import apart
 from formless.mannequin import Depth, aim, solve, spin
 from formless.mannequin_views import camera
 from formless.sound import audit, bend, gap, margin, mix, reach
-from formless.space import SPACE, TURNED, apart
+from formless.space import SPACE, TURNED
 from formless.stances import STANCES, WAITING, build
 from formless.standing import checked_pose, load_stance, solve_contact
 

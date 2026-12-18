@@ -33,7 +33,7 @@ class Intent:
 
 | `place` | 含义 | 掌心（腕和手末端的中点）要满足 |
 |---|---|---|
-| `free` | 按 `body.arms` 的角度摆，只把穿过身体的手臂移出来 | 不穿过身体 |
+| `free` | 按 `body.arms` 的角度摆，只把穿过身体或腿的手臂移出来 | 不穿过身体和腿 |
 | `front` | 垂在骨盆前方 | 在骨盆前方（x 小于骨盆），高度在骨盆上下 80 以内 |
 | `behind` | 背在腰后 | 在骨盆后方（x 大于骨盆），高度在骨盆上下 80 以内 |
 | `brow` | 搭在额前，遮眼 | 离头表面 6±1，高于头心，在脸的一侧 |
@@ -56,6 +56,7 @@ class Intent:
 # src/formless/intent.py
 def arrange(intent: Intent, build: Build = FLAT) -> Stance   # 工作坐标系里的人形，带 depth
 def pose(intent: Intent, build: Build = FLAT) -> Stance      # spin(arrange(intent), -intent.view)
+def stand(intent: Intent, least: float = 15.0, build: Build = FLAT) -> Stance  # 出图用：pose 之后站稳
 
 # src/formless/sound.py
 def cross(points, build: Build = FLAT) -> list[str]          # 手臂与手臂、手臂与腿的穿模
@@ -66,12 +67,22 @@ def steady(stance: Stance, least: float = 15.0, build: Build = FLAT) -> Stance
 
 ### `arrange` 与 `pose`
 
-- 必须：结果通过 `audit`，返回空列表。
+- 必须：结果通过 `audit` 和 `cross`，都返回空列表。
 - 必须：每个 `place` 满足上表。
+- 必须：手臂的肘、腕、手末端都不低于地面。
+- 必须：`body` 带 `depth` 时抛 `ValueError`。
 - 必须：摆不出来时抛 `ValueError`，消息写明哪只手、哪个位置。
 - 必须：对[六个现有姿态的意图](#六个现有姿态)，`pose` 得到的关节与 `tests/data/turned_baseline.json` 相差不超过 2。
 - 不许：模块里出现姿态名。`rg -n "waiting|looking|wind|quiet|hope|late" src/formless/intent.py` 没有结果。
 - 不许：在导入时求解任何姿态。
+
+### `stand`
+
+出图用 `stand`。它在 `pose` 之后调用 `steady`。
+
+- 必须：结果通过 `audit` 和 `cross`，重心余量不小于 `least`。
+- 必须：站稳之后每只手仍满足上表。站稳把手带离位置时，在移动后的身体上重摆两只手。
+- 做不到时抛 `ValueError`，消息写明哪只手、哪个位置。
 
 ### `cross`
 
@@ -79,7 +90,7 @@ def steady(stance: Stance, least: float = 15.0, build: Build = FLAT) -> Stance
 - 一条手臂的骨头与另一条手臂的骨头、与任一条腿的骨头，轴线间距小于两个半径之和的 0.6 倍时，报一条"左前臂穿过右上臂"式的消息。
 - 必须：六个基线姿态返回空列表。
 - 必须：把一只前臂摆到穿过另一只上臂或大腿时报出来。
-- 不许：改 `audit`。接进 `audit` 由主会话做。
+- `audit` 不调用 `cross`。`arrange`、`stand`、`steady` 和 `checked_pose` 各自调用它。
 
 ### `steady`
 
@@ -88,7 +99,7 @@ def steady(stance: Stance, least: float = 15.0, build: Build = FLAT) -> Stance
 - 必须：两只脚的踝、跟、尖在画面 x 上不动（±0.5），两脚的相对位置不变。允许整个人沿 Z 平移。
 - 必须：脊柱、手臂的角度和深度角不变，上身随骨盆平移。
 - 必须：腿重新求解，骨长不变，膝不反折。
-- 必须：结果的 `audit` 不比输入多出问题。
+- 必须：结果的 `audit` 和 `cross` 不比输入多出问题。
 - 做不到时抛 `ValueError`。
 
 ## 六个现有姿态

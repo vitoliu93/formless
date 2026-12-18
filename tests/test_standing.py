@@ -97,3 +97,13 @@ def test_edit_cli(tmp_path, monkeypatch):
         main()
     assert error.value.code == 2
     assert edited.read_bytes() == initial
+
+
+def test_a_figure_in_space_with_crossing_limbs_is_refused(monkeypatch):
+    from formless import standing
+    from formless.space import TURNED
+
+    checked_pose(TURNED["waiting"])
+    monkeypatch.setattr(standing, "cross", lambda points: ["左手穿过左大腿"])
+    with pytest.raises(ValueError, match="左手穿过左大腿"):
+        checked_pose(TURNED["waiting"])

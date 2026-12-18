@@ -3,7 +3,7 @@
 from dataclasses import replace
 from math import cos, hypot, radians, sin, sqrt
 
-from .hands import ARM, SKIN, apart, tuck  # noqa: F401
+from .hands import ARM, SKIN
 from .intent import Hand, Intent, stand
 from .mannequin import FLAT, Depth, aim, solve
 from .sound import audit, gap, mix
