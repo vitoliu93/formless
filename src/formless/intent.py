@@ -8,7 +8,7 @@ import itertools
 from dataclasses import dataclass, replace
 from math import cos, dist, hypot, pi, radians, sin, sqrt
 
-from .hands import ARM, SKIN, tuck
+from .hands import ARM, SKIN, clear, near, retreat, tuck
 from .mannequin import FLAT, Build, Depth, aim, lay, solve, spin
 from .sound import audit, bend, cross, mix, reach
 from .stances import Stance
@@ -266,23 +266,6 @@ def cost(points, side, hand):
     return max(turn, PROP) / 40 + strain(points, side) - 3 * rise + above
 
 
-def retreat(move, stance, side, target, build):
-    """Make the move. If the arm is too short, stop on the way to the target."""
-    shoulder = solve(stance, build)[f"{side}.shoulder"]
-    for _ in range(40):
-        try:
-            return move(target)
-        except ValueError:
-            target = mix(target, shoulder, 0.03)
-    raise ValueError("手臂不够长")
-
-
-def near(stance, side, target, push, build):
-    return retreat(
-        lambda p: aim(stance, side, p, build, push), stance, side, target, build
-    )
-
-
 def rest(stance, side, palm, normal, push, build):
     return retreat(
         lambda p: lay(stance, side, p, normal, build, push), stance, side, palm, build
@@ -291,13 +274,14 @@ def rest(stance, side, palm, normal, push, build):
 
 def free(stance, side, step, build):
     """Move the hand along `step` until the arm no longer passes through the body."""
-    for _ in range(40):
-        points = solve(stance, build)
-        if not any("穿过" in f for f in faults(points, side, build)):
-            return stance
-        target = plus(points[f"{side}.hand"], step)
-        stance = near(stance, side, target, tuple(3 * d for d in step), build)
-    raise ValueError("手臂无法移出身体")
+    return clear(
+        stance,
+        side,
+        step,
+        tuple(3 * d for d in step),
+        lambda points: any("穿过" in f for f in faults(points, side, build)),
+        build,
+    )
 
 
 def known(stance, side, hand, back, build):

@@ -4,7 +4,7 @@ import itertools
 from dataclasses import replace
 from math import hypot
 
-from .mannequin import FLAT, Build, heading, solve
+from .mannequin import FLAT, Build, aim, heading, solve
 from .sound import audit, mix, reach
 
 SKIN = 6
@@ -54,3 +54,32 @@ def tuck(stance, side, grip=ARM + 2, room=ARM - 4, build: Build = FLAT):
         if abs(palm - grip) <= 2 and clear_of >= room and not audit(found, build):
             return tried
     raise ValueError(f"{side} 手放不到对侧上臂")
+
+
+def retreat(move, stance, side, target, build: Build = FLAT):
+    """Make the move. If the arm is too short, stop on the way to the target."""
+    shoulder = solve(stance, build)[f"{side}.shoulder"]
+    for _ in range(40):
+        try:
+            return move(target)
+        except ValueError:
+            target = mix(target, shoulder, 0.03)
+    raise ValueError("手臂不够长")
+
+
+def near(stance, side, target, push=(0, 0, 0), build: Build = FLAT):
+    """Aim at the target. If the arm is too short, stop on the way to it."""
+    return retreat(
+        lambda p: aim(stance, side, p, build, push), stance, side, target, build
+    )
+
+
+def clear(stance, side, step, push, through, build: Build = FLAT):
+    """Move the hand along `step` until `through` finds the arm out of the body."""
+    for _ in range(40):
+        points = solve(stance, build)
+        if not through(points):
+            return stance
+        target = tuple(p + d for p, d in zip(points[f"{side}.hand"], step, strict=True))
+        stance = near(stance, side, target, push, build)
+    raise ValueError("手臂无法移出身体")
