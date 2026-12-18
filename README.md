@@ -79,6 +79,16 @@ uv run formless-stances --figures
 
 每个姿态也有一张检查图。打开 `output/stances/wind-study.png`，从左到右看动态线、重心投影和速写。红色实线概括动作，红色虚线从估算重心垂直落到地面。绿色粗线是两只脚的接地段，细线是它们之间的支撑范围。投影落在范围内不代表真实受力正确。
 
+### 摆一个新姿态
+
+在 `src/formless/poses.py` 的 `POSES` 里加一条 `Intent`：身体的角度、头的朝向、每只手放哪。不用写代码。手的位置有 `free`、`front`、`behind`、`brow`、`temple`、`cheek`、`hip`、`wrist`、`elbow`、`upper_arm`、`knee`、`foot`，含义见[意图合同](docs/intent.md)。
+
+```sh
+uv run formless-stances --poses --figures
+```
+
+成图在 `output/poses/`。摆不出来时报错，写明哪只手、哪个位置。
+
 ### 调整一个姿态
 
 运行第一条命令后，复制 `output/stances/wind-stance.json`，修改副本中的角度。以迎风为例：
