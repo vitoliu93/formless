@@ -100,7 +100,7 @@ uv run formless-compare output/adjusted/custom-strokes.json --out output/replay
 | `breeze` | 0 至 1 的向右风力，null 表示根据姿态估算 |
 | `depth` | 可选。`legs`、`spine`、`arms` 是每根骨头朝观察者的倾斜角，`feet` 是两脚转向观察者的角度，`turn` 是骨盆和肩的朝向（0 为正对，90 为面向画面左侧）。`head` 是头的朝向，同样的尺，缺省 90。有这一项时按空间检查：手臂不能穿过身体，重心要落在双脚之内 |
 
-带 `depth` 的站姿在空间里求解 `--reach`，手够不到或会穿过身体时报错。`--reach 左右侧:目标` 让指定手的末端碰到太阳穴（temple）、另一侧手腕（wrist）或另一侧手肘（elbow）。例如静候用 `right:wrist`，迟了用 `right:elbow`。手掌方向不变，够不到就报错。修改姿态后需再次传入 `--reach` 才会重新计算接触点。
+带 `depth` 的站姿在空间里求解 `--reach`，手够不到或会穿过身体时报错。`--reach 左右侧:目标` 让指定手的末端碰到太阳穴（temple）、另一侧手腕（wrist）或另一侧手肘（elbow）。例如静候用 `right:wrist`，迟了用 `right:elbow`。平面站姿的手掌方向不变；带 `depth` 的站姿手掌会平贴在接触面上。够不到就报错。修改姿态后需再次传入 `--reach` 才会重新计算接触点。
 
 运行 `uv run python examples/reach.py`，打开 `output/phase2/reach/contact.png` 对比迎风时的三个抬头角度。程序只改颈部和头部角度，再解出手臂角度，没有手绘补线。
 

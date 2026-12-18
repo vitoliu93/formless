@@ -5,7 +5,7 @@ from math import acos, degrees, dist, hypot
 
 from .mannequin import FLAT, Build
 
-ELBOW, KNEE = 155, 150
+ELBOW, KNEE, WRIST = 155, 150, 80
 MASSES = (
     (8, "head", "head", 0),
     (50, "chest", "pelvis", 0.5),
@@ -106,6 +106,8 @@ def audit(points, build: Build = FLAT, skin=4) -> list[str]:
         leg = [points[f"{side}.{k}"] for k in ("hip", "knee", "ankle")]
         if bend(*arm[:3]) > ELBOW:
             found.append(f"{label}肘弯过头")
+        if bend(*arm[1:]) > WRIST:
+            found.append(f"{label}腕弯过头")
         if bend(*leg) > KNEE:
             found.append(f"{label}膝弯过头")
         toe = points[f"{side}.toe"]

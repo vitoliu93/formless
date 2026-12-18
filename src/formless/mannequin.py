@@ -7,7 +7,7 @@ leans the same bone toward the viewer and shortens it in the front view.
 
 import itertools
 from dataclasses import dataclass, replace
-from math import asin, atan2, cos, degrees, dist, radians, sin, sqrt
+from math import asin, atan2, cos, degrees, dist, hypot, radians, sin, sqrt
 
 Point = tuple[float, float, float]
 
@@ -175,6 +175,41 @@ def aim(stance, side: str, target: Point, build: Build = FLAT, push: Point = (0,
     arms[i] = (a, b, arms[i][2])
     leans[i] = (ta, tb, leans[i][2])
     return replace(stance, arms=tuple(arms), depth=replace(depth, arms=tuple(leans)))
+
+
+def lay(stance, side: str, palm: Point, normal: Point, build=FLAT, push=(0, 0, 0)):
+    """Lay one hand flat on a surface: its middle on `palm`, its length across `normal`.
+
+    Of all the directions in the surface, the hand takes the one nearest its forearm.
+    """
+    size = hypot(*normal)
+    n = tuple(c / size for c in normal)
+    i = ("left", "right").index(side)
+    points = solve(stance, build)
+    along = tuple(p - s for p, s in zip(palm, points[f"{side}.shoulder"], strict=True))
+    for _ in range(4):
+        out = sum(a * c for a, c in zip(along, n, strict=True))
+        flat = tuple(a - out * c for a, c in zip(along, n, strict=True))
+        if hypot(*flat) < 1e-6:
+            raise ValueError("前臂正对接触面，手掌放不平")
+        d = tuple(c / hypot(*flat) for c in flat)
+        angle, lean = heading((0, 0, 0), d)
+        depth = stance.depth or Depth()
+        arms, leans = list(stance.arms), list(depth.arms)
+        arms[i], leans[i] = (*arms[i][:2], angle), (*leans[i][:2], lean)
+        stance = replace(
+            stance, arms=tuple(arms), depth=replace(depth, arms=tuple(leans))
+        )
+        tip = tuple(p + build.arm[2] / 2 * c for p, c in zip(palm, d, strict=True))
+        stance = aim(stance, side, tip, build, push)
+        points = solve(stance, build)
+        along = tuple(
+            w - e
+            for w, e in zip(
+                points[f"{side}.wrist"], points[f"{side}.elbow"], strict=True
+            )
+        )
+    return stance
 
 
 def spin(stance, angle: float, build: Build = FLAT):

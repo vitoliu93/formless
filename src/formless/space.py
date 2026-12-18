@@ -3,7 +3,7 @@
 from dataclasses import replace
 from math import cos, hypot, radians, sin, sqrt
 
-from .mannequin import FLAT, Depth, aim, solve, spin
+from .mannequin import FLAT, Depth, aim, lay, solve, spin
 from .sound import audit, gap, mix
 from .stances import STANCES, WAITING
 
@@ -48,6 +48,17 @@ def near(stance, side, target, push=(0, 0, 0)):
             return aim(stance, side, target, push=push)
         except ValueError:
             target = mix(target, shoulder, 0.03)
+    raise ValueError(f"{side} 手够不到目标")
+
+
+def rest(stance, side, palm, normal, push=(0, 0, 0)):
+    """Lay the hand flat on a surface. If the arm is too short, stop on the way."""
+    shoulder = solve(stance)[f"{side}.shoulder"]
+    for _ in range(40):
+        try:
+            return lay(stance, side, palm, normal, push=push)
+        except ValueError:
+            palm = mix(palm, shoulder, 0.03)
     raise ValueError(f"{side} 手够不到目标")
 
 
@@ -122,27 +133,27 @@ def profile(name, stance, twist=12, view=35):
         reach = hypot(*FLAT.temple) + SKIN
         x, z = -0.80 * reach, -0.48 * reach
         c, s = cos(radians(face - 90)), sin(radians(face - 90))
-        eyes = off(points, "head", (x * c - z * s, 0.36 * reach, x * s + z * c))
-        stance = near(stance, "left", eyes, (-40, 0, -40))
+        out = (x * c - z * s, 0.36 * reach, x * s + z * c)
+        stance = rest(stance, "left", off(points, "head", out), out, (-40, 0, -40))
     elif name == "quiet":
         x, y, _ = points["left.hand"]
         stance = near(stance, "left", (x, y, -12), (-20, 0, -60))
         stance = free(stance, "left", (-6, 0, 0))
         wrist = off(solve(stance), "left.wrist", (-grip, 0, 14))
-        stance = near(stance, "right", wrist, (-20, 0, 60))
+        stance = rest(stance, "right", wrist, (-grip, 0, 14), (-20, 0, 60))
     elif name == "looking":
         x, y, _ = points["right.hand"]
         stance = near(stance, "right", (x, y, 12), (30, 0, 60))
         stance = free(stance, "right", (6, 0, 0))
         wrist = off(solve(stance), "right.wrist", (grip, 0, -14))
-        stance = near(stance, "left", wrist, (30, 0, -60))
+        stance = rest(stance, "left", wrist, (grip, 0, -14), (30, 0, -60))
     elif name == "late":
         hold = mix(points["left.shoulder"], points["left.elbow"], 0.75)
         target = (hold[0] - grip, hold[1], hold[2] + 10)
-        stance = near(stance, "right", target, (-80, -20, 30))
+        stance = rest(stance, "right", target, (-1, 0, 0), (-80, -20, 30))
         hold = mix(points["right.shoulder"], points["right.elbow"], 0.7)
         target = (hold[0] - 2 * grip, hold[1], hold[2] - 10)
-        stance = near(stance, "left", target, (-120, -20, -30))
+        stance = rest(stance, "left", target, (-1, 0, 0), (-120, -20, -30))
     back = name == "looking"
     for side, out in (("left", -3), ("right", 3)):
         stance = free(stance, side, (4 if back else -6, 0, out))

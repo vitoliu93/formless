@@ -8,7 +8,7 @@ from PIL import ImageFilter
 from formless.figure import figure
 from formless.mannequin import Depth, aim, solve, spin
 from formless.mannequin_views import camera
-from formless.sound import audit, gap, margin
+from formless.sound import audit, bend, gap, margin, mix
 from formless.space import SPACE, TURNED
 from formless.stances import STANCES, WAITING, build
 from formless.standing import checked_pose, load_stance, solve_contact
@@ -34,6 +34,20 @@ def test_settled_figures_are_plausible(name):
     points = solve(SPACE[name])
     assert audit(points) == []
     assert margin(points) > 20
+
+
+def palm(points, side):
+    return mix(points[f"{side}.wrist"], points[f"{side}.hand"], 0.5)
+
+
+def test_wrists_stay_within_reach_of_a_real_wrist():
+    for stance in TURNED.values():
+        points = solve(stance)
+        for side in ("left", "right"):
+            arm = [points[f"{side}.{k}"] for k in ("elbow", "wrist", "hand")]
+            assert bend(*arm) <= 80
+    bent = replace(TURNED["waiting"], arms=((0, 0, 120), (0, 0, 0)))
+    assert "左腕弯过头" in audit(solve(bent))
 
 
 def test_contacts_touch_in_space():
@@ -106,7 +120,7 @@ def test_turned_wind_is_a_solid_figure():
         solve(s) for s in (STANCES["wind"], SPACE["wind"], TURNED["wind"])
     )
     assert audit(turned) == []
-    assert gap(turned, turned["left.hand"]) == (pytest.approx(6), "头")
+    assert gap(turned, palm(turned, "left")) == (pytest.approx(6), "头")
     assert thick(flat) == 0
     assert thick(turned) > 190
     assert thick(settled) < 100
@@ -183,7 +197,7 @@ def test_head_turns_with_the_figure_and_narrows_toward_the_viewer():
 
 def test_hand_still_shades_the_eyes_after_the_head_turns():
     points = solve(TURNED["wind"])
-    distance, part = gap(points, points["left.hand"])
+    distance, part = gap(points, palm(points, "left"))
     assert part == "头" and 0 <= distance <= 8
 
 
@@ -191,7 +205,7 @@ def test_hand_still_shades_the_eyes_after_the_head_turns():
     ("name", "side", "target"),
     [
         ("waiting", "left", "temple"),
-        ("waiting", "right", "wrist"),
+        ("looking", "right", "wrist"),
         ("hope", "left", "elbow"),
     ],
 )
@@ -199,12 +213,14 @@ def test_contact_in_space(name, side, target, tmp_path):
     solved = solve_contact(TURNED[name], side, target)
     points = solve(solved)
     assert audit(points) == []
-    hand = points[f"{side}.hand"]
+    hand = palm(points, side)
+    arm = [points[f"{side}.{k}"] for k in ("elbow", "wrist", "hand")]
+    assert bend(*arm) < 40
     if target == "temple":
-        assert gap(points, hand)[0] == pytest.approx(6.5)
+        assert gap(points, hand)[0] == pytest.approx(6)
     else:
         other = "right" if side == "left" else "left"
-        assert dist(hand, points[f"{other}.{target}"]) == pytest.approx(26)
+        assert dist(hand, points[f"{other}.{target}"]) == pytest.approx(22)
     path = tmp_path / "stance.json"
     path.write_text(json.dumps(asdict(solved)))
     again = solve(load_stance(path))
@@ -213,4 +229,4 @@ def test_contact_in_space(name, side, target, tmp_path):
 
 def test_contact_that_cannot_be_made_is_refused():
     with pytest.raises(ValueError, match="够不到或会穿过身体"):
-        solve_contact(TURNED["late"], "right", "temple")
+        solve_contact(TURNED["wind"], "left", "wrist")

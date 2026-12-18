@@ -10,6 +10,7 @@ from math import (
     dist,
     hypot,
     isfinite,
+    pi,
     radians,
     remainder,
     sin,
@@ -17,12 +18,13 @@ from math import (
 )
 from pathlib import Path
 
-from .mannequin import FLAT, Depth, aim, solve
-from .sound import audit
+from .mannequin import FLAT, Depth, lay, solve
+from .sound import audit, bend
 from .stances import Stance, build
 
 NECK = 90
-GRIP = 26
+GRIP = 22
+PALM = 6
 
 
 def load_stance(path: Path) -> Stance:
@@ -117,25 +119,42 @@ def touch(s: Stance, side: str, target: str) -> Stance:
             across = tuple(-c for c in across)
         aim_at = [0.7 * f + 0.55 * c for f, c in zip(face, across, strict=True)]
         aim_at[1] = 0.4
-        reach = (hypot(*FLAT.temple) + GRIP / 4) / hypot(*aim_at)
-        goal = tuple(o + reach * d for o, d in zip(head, aim_at, strict=True))
+        reach = (hypot(*FLAT.temple) + PALM) / hypot(*aim_at)
+        places = [
+            (tuple(o + reach * d for o, d in zip(head, aim_at, strict=True)), aim_at)
+        ]
     elif target in ("wrist", "elbow"):
         joint = points[f"{other}.{target}"]
-        gap = dist(shoulder, joint)
-        goal = tuple(
-            j + GRIP * (a - j) / gap for j, a in zip(joint, shoulder, strict=True)
+        start = points[f"{other}.{'elbow' if target == 'wrist' else 'shoulder'}"]
+        axis = tuple(
+            (j - a) / dist(start, joint) for a, j in zip(start, joint, strict=True)
         )
+        toward = tuple(a - j for j, a in zip(joint, shoulder, strict=True))
+        places = []
+        for k in range(12):
+            spoke = [cos(k * pi / 6), sin(k * pi / 6) * 0.8, sin(k * pi / 6) * 0.6]
+            spoke[2] += 0.5 * cos(k * pi / 6)
+            along = sum(c * a for c, a in zip(spoke, axis, strict=True))
+            n = [c - along * a for c, a in zip(spoke, axis, strict=True)]
+            size = hypot(*n)
+            if size > 0.2 and sum(c * d for c, d in zip(n, toward, strict=True)) > 0:
+                n = tuple(c / size for c in n)
+                places.append(
+                    (tuple(j + GRIP * c for j, c in zip(joint, n, strict=True)), n)
+                )
     else:
         raise ValueError("未知接触点")
     old, found, reason = points[f"{side}.elbow"], [], None
-    for push in itertools.product((0, -90, 90), (0, -60), (0, -90, 90)):
+    pushes = list(itertools.product((0, -90, 90), (0, -60), (0, -90, 90)))
+    for (goal, normal), push in itertools.product(places, pushes):
         try:
-            solved = aim(s, side, goal, push=push)
+            solved = lay(s, side, goal, normal, push=push)
             checked_pose(solved)
         except ValueError as error:
             reason = reason or error
             continue
-        found.append((dist(solve(solved)[f"{side}.elbow"], old), solved))
+        arm = [solve(solved)[f"{side}.{k}"] for k in ("elbow", "wrist", "hand")]
+        found.append((dist(arm[0], old) + 2 * bend(*arm), solved))
     if not found:
         raise ValueError(f"接触点够不到或会穿过身体：{reason}")
     return min(found, key=lambda pair: pair[0])[1]
