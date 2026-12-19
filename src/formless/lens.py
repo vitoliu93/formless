@@ -58,9 +58,7 @@ def shot(stance, yaw: float, build: Build = FLAT, *, about: Spot | None = None):
     px, _, pz = points["pelvis"]
     a = radians(yaw)
     hip_x = x + (px - x) * cos(a) - (pz - z) * sin(a)
+    hip_z = z + (px - x) * sin(a) + (pz - z) * cos(a)
     # The breeze is read from the angles in the picture, so fix it before the turn.
     seen = replace(spin(stance, yaw, build), hip_x=hip_x, breeze=gust(stance))
-    if about is None:
-        return seen
-    hip_z = z + (px - x) * sin(a) + (pz - z) * cos(a)
     return replace(seen, depth=replace(seen.depth, hip_z=hip_z))

@@ -4,18 +4,18 @@ import json
 import sys
 from dataclasses import asdict, replace
 from functools import cache
-from itertools import pairwise
+from itertools import groupby, pairwise, product
 from math import atan2, cos, degrees, dist, hypot, inf, radians, sin, tan
 
 import pytest
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 import formless.figure
 from formless import motion, standing, triptych
-from formless.anatomy import forward, grip, hand
+from formless.anatomy import arm, forward, grip, hand, unit
 from formless.builds import BUILDS
-from formless.figure import S, figure
-from formless.lens import shot
+from formless.figure import S, figure, resample, scaled
+from formless.lens import pivot, shot
 from formless.mannequin import FLAT, solve
 from formless.motion import axis, pencil, play
 from formless.moves import MOVES
@@ -547,3 +547,116 @@ def test_the_mirror_image_keeps_the_tilt_and_the_lifted_foot():
         twin = formless.figure.mirrored(p, s)
         one, two = (figure(*pair, sort=True)[0] for pair in ((p, s), twin))
         assert one.transpose(Image.Transpose.FLIP_LEFT_RIGHT).tobytes() == two.tobytes()
+
+
+def low_hand(sizes, flat=False):
+    """Squat and let one arm hang until the hand, or the flat hand, is at the ground."""
+    squat = posed("laces", sizes)
+    if flat:
+        squat = replace(
+            squat,
+            spine=tuple(a - 35 for a in squat.spine),
+            arms=((90, 90, 90), squat.arms[1]),
+            depth=replace(squat.depth, arms=((0, 0, 0), (0, 0, 0))),
+        )
+    found = []
+    for upper, fore in product(range(-90, 91, 5), range(-40, 41, 5)):
+        arms = squat.arms[0], (upper, fore, 90 if flat else fore)
+        leans = squat.depth.arms[0], (0, 0, 0)
+        s = replace(squat, arms=arms, depth=replace(squat.depth, arms=leans))
+        height = solve(s, sizes)["right.hand"][1]
+        if 0 <= height < (6 if flat else 12):
+            found.append((height, upper, fore, s))
+    return min(found, key=lambda each: each[:3])[3]
+
+
+@pytest.mark.parametrize("name", BUILDS)
+@pytest.mark.parametrize("pose", ["laces", "low", "flat"])
+def test_a_drawn_hand_does_not_go_into_the_ground(pose, name):
+    sizes = BUILDS[name]
+    s = posed(pose, sizes) if pose == "laces" else low_hand(sizes, pose == "flat")
+    for yaw in range(0, 360, 45):
+        seen = shot(s, yaw, sizes)
+        hands = [solve(seen, sizes)[f"{side}.hand"][1] for side in ("left", "right")]
+        assert min(hands) >= 0
+        mask, drawing = figure(build(seen, sizes), seen, build=sizes)
+        assert mask.getbbox()[3] / S <= GROUND + 2, yaw
+        lowest = max(q.y for k in drawing.strokes for q in k.samples) / S
+        assert lowest <= GROUND + 2, yaw
+
+
+def arm_gaps(s, sizes, near_by):
+    """The longest gap in the line of each visible piece of edge, in steps of 4."""
+    p = build(s, sizes)
+    mask, drawing = figure(p, s, sort=True, build=sizes)
+    inked = Image.new("L", mask.size, 0)
+    pen = ImageDraw.Draw(inked)
+    for x, y in ink(drawing):
+        x, y, r = x * S, y * S, near_by * S
+        pen.ellipse([x - r, y - r, x + r, y + r], fill=255)
+    pixels, near = mask.load(), inked.load()
+
+    def filled(x, y):
+        x, y = int(x * S), int(y * S)
+        return 0 <= x < mask.width and 0 <= y < mask.height and pixels[x, y] > 0
+
+    thick = sizes.limb
+    for side in ("left", "right"):
+        bones = scaled(p.side(side), 1 / thick)
+        for part in arm(bones, bones.shoulder, forward(p.left))[0][:2]:
+            points = resample([(x * thick, y * thick) for x, y in part], 4.0, True)
+            lines = []
+            for i, (x, y) in enumerate(points):
+                a, b = points[i - 1], points[(i + 1) % len(points)]
+                dx, dy = unit(a, b)
+                # The figure is on one side only: this is an edge that nothing covers.
+                edge = filled(x + 4 * dy, y - 4 * dx) != filled(x - 4 * dy, y + 4 * dx)
+                lines.append(near[int(x * S), int(y * S)] > 0 if edge else None)
+            start = lines.index(None) if None in lines else 0
+            for edge, piece in groupby(
+                lines[start:] + lines[:start], lambda q: q is None
+            ):
+                if not edge:
+                    gaps = [len(list(q)) for drawn, q in groupby(piece) if not drawn]
+                    yield side, max(gaps, default=0)
+
+
+@pytest.mark.parametrize("name", BUILDS)
+@pytest.mark.parametrize("pose", POSES)
+def test_an_arm_in_the_silhouette_has_its_lines(pose, name):
+    sizes = BUILDS[name]
+    s = posed(pose, sizes)
+    for yaw in range(0, 360, 15):
+        for side, gap in arm_gaps(shot(s, yaw, sizes), sizes, near_by=6):
+            assert gap <= 4, (yaw, side, gap)
+
+
+@pytest.mark.parametrize("name", BUILDS)
+def test_a_hand_held_out_does_not_hang_in_the_air(name):
+    """No other line is near these arms, so a short gap counts too."""
+    sizes = BUILDS[name]
+    s = posed("arms_out", sizes)
+    for yaw in range(0, 360, 15):
+        for side, gap in arm_gaps(shot(s, yaw, sizes), sizes, near_by=4):
+            assert gap <= 2, (yaw, side, gap)
+
+
+@pytest.mark.parametrize("name", BUILDS)
+@pytest.mark.parametrize("pose", POSES)
+def test_the_default_axis_is_the_centre_passed_by_hand(pose, name):
+    sizes = BUILDS[name]
+    s = posed(pose, sizes)
+    centre = pivot(solve(s, sizes))
+    for yaw in (-120, 37, 90, 180):
+        default = solve(shot(s, yaw, sizes), sizes)
+        given = solve(shot(s, yaw, sizes, about=centre), sizes)
+        a = radians(yaw)
+        for joint, (x, y, z) in solve(s, sizes).items():
+            assert default[joint] == pytest.approx(given[joint], abs=1e-9)
+            x, z = x - centre[0], z - centre[1]
+            turned = (
+                centre[0] + x * cos(a) - z * sin(a),
+                y,
+                centre[1] + x * sin(a) + z * cos(a),
+            )
+            assert default[joint] == pytest.approx(turned, abs=1e-6)
