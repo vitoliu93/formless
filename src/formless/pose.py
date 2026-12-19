@@ -92,13 +92,15 @@ class Pose:
             raise ValueError("Contact needs a nonzero horizontal span")
         return between(a, b, (x - a[0]) / (b[0] - a[0])), a[0] <= x <= b[0]
 
-    def action(self):
+    def action(self, head: float = 1.0):
+        """The line of movement. `head` is the size of the head."""
         key = self.lead or self.support
         leg = self.side(key) if key != "both" else None
         crown = between(self.neck, self.head, 1.94)
         if self.pitch is not None:
             a = radians(self.pitch)
-            crown = self.head[0] + 97 * sin(a), self.head[1] - 97 * cos(a)
+            tall = 97 * head
+            crown = self.head[0] + tall * sin(a), self.head[1] - tall * cos(a)
         controls = [
             crown,
             self.head,

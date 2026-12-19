@@ -767,35 +767,22 @@ def play(keys: Sequence[Key], fps: int = 30, build: Build = FLAT) -> list[Stance
     return frames
 
 
-def paced(recording, pace: float):
-    """The same lines, drawn a little slower.
-
-    For some strokes libmypaint rounds a time step below 0 and prints a warning into
-    the picture data. Another pace gives other steps.
-    """
-    if pace == 1:
-        return recording
-    strokes = tuple(
-        replace(s, samples=tuple(replace(q, time_s=q.time_s * pace) for q in s.samples))
-        for s in recording.strokes
-    )
-    return replace(recording, strokes=strokes)
-
-
 def pencil(stance: Stance, build: Build) -> Image.Image:
     from .figure import figure
     from .mypaint import render
     from .standing import checked_pose
 
-    _, recording = figure(checked_pose(stance, build), stance)
-    for k in range(8):
-        try:
-            im = render(paced(recording, 1 + k / 1000))
-            break
-        except RuntimeError:
-            if k == 7:
-                raise
+    # Sort every frame by depth, so that no frame changes to another way of drawing.
+    _, recording = figure(checked_pose(stance, build), stance, build=build, sort=True)
+    im = render(recording)
     return im.resize((im.width // 4, im.height // 4), Image.Resampling.LANCZOS)
+
+
+def axis(row: Sequence[Points]) -> tuple[float, float]:
+    """The middle of the ground that the whole movement covers, (x, z)."""
+    spots = [(p[0], p[2]) for points in row for p in points.values()]
+    x, z = ((min(v) + max(v)) / 2 for v in zip(*spots, strict=True))
+    return x, z
 
 
 def moved(stance: Stance, first: Stance, build: Build):
@@ -872,6 +859,7 @@ def contact_sheet(images, fps: int) -> Image.Image:
 
 def main(argv=None):
     from .bridge import cameras
+    from .lens import shot
     from .moves import MOVES
 
     parser = argparse.ArgumentParser(description="Draw a movement frame by frame.")
@@ -879,25 +867,34 @@ def main(argv=None):
     parser.add_argument("--build", choices=BUILDS, default="standard")
     parser.add_argument("--yaw", type=float)
     args = parser.parse_args(argv)
-    if args.yaw is not None:
-        parser.error("机位尚未接入")
     build, fps = BUILDS[args.build], 30
     try:
         frames = play(MOVES[args.name], fps, build)
     except ValueError as error:
         parser.error(f"{args.name}（{args.build}）：{error}")
     name = args.name if args.build == "standard" else f"{args.name}-{args.build}"
+    unique = list({id(s): s for s in frames}.values())
+    row = [solve(s, build) for s in unique]
+    if args.yaw is None:
+        turned = unique
+    else:
+        name += f"-yaw{args.yaw:g}"
+        try:
+            about = axis(row)
+            turned = [shot(s, args.yaw, build, about=about) for s in unique]
+        except ValueError as error:
+            parser.error(str(error))
+    joints = dict(zip(map(id, unique), row, strict=True))
     OUT.mkdir(parents=True, exist_ok=True)
     data = {
         "fps": fps,
         "build": args.build,
-        "frames": [solve(s, build) for s in frames],
+        "frames": [joints[id(s)] for s in frames],
     }
     (OUT / f"{name}-frames.json").write_text(json.dumps(data))
-    unique = list({id(s): s for s in frames}.values())
     cams = cameras([moved(s, frames[0], build)[0] for s in unique])
     with ProcessPoolExecutor() as pool:
-        drawn = pool.map(partial(pencil, build=build), unique)
+        drawn = pool.map(partial(pencil, build=build), turned)
         seen = pool.map(partial(five, first=frames[0], build=build, cams=cams), unique)
         pencils, views = (
             dict(zip(map(id, unique), images, strict=True)) for images in (drawn, seen)

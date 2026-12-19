@@ -64,9 +64,9 @@ def test_yaw_reaches_the_drawings(monkeypatch, tmp_path):
 def test_around_is_one_page_with_eight_cameras(monkeypatch, tmp_path):
     asked = []
 
-    def spy(stance, yaw):
+    def spy(stance, yaw, *rest):
         asked.append(yaw)
-        return shot(stance, yaw)
+        return shot(stance, yaw, *rest)
 
     monkeypatch.setattr(triptych, "shot", spy)
     run(monkeypatch, "--around", "late", "--out", tmp_path)

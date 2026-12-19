@@ -47,9 +47,16 @@ def render(recording: Recording) -> Image.Image:
             raise RuntimeError(
                 "需要 C 编译器、pkg-config 和 libmypaint。macOS: brew install pkgconf libmypaint"
             ) from exc
-        data = subprocess.check_output(
-            [str(exe)], input=("\n".join(lines) + "\n").encode(), timeout=60
+        done = subprocess.run(
+            [str(exe)],
+            input=("\n".join(lines) + "\n").encode(),
+            capture_output=True,
+            check=False,
+            timeout=60,
         )
+    if done.returncode:
+        raise RuntimeError(f"pencil: {done.stderr.decode(errors='replace')[-500:]}")
+    data = done.stdout
     if len(data) != w * h:
         raise RuntimeError("Unexpected mask length")
     image = Image.new("RGB", recording.size, recording.paper)

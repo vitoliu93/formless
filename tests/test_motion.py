@@ -596,10 +596,10 @@ def test_the_command_writes_four_files(tmp_path, monkeypatch, capsys):
             im.seek(i)
             total += im.info["duration"]
     assert total == pytest.approx(1000 * len(want) / 30, abs=10)
-    capsys.readouterr()
-    with pytest.raises(SystemExit):
-        motion.main(["nod", "--yaw", "0"])
-    assert "机位尚未接入" in capsys.readouterr().err
+    for yaw in ("nan", "inf"):
+        with pytest.raises(SystemExit):
+            motion.main(["nod", "--yaw", yaw])
+        assert "yaw" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         motion.main(["nobody"])
 

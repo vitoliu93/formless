@@ -577,7 +577,9 @@ def test_hair_is_combed_to_both_sides_from_behind():
             xs = [q.x / S - x0 for q in stroke.samples]
             ys = [q.y / S - y0 for q in stroke.samples]
             if max(map(abs, xs)) < 70 and -95 < min(ys) and max(ys) < 75:
-                extra += 1 if sum(xs) > 0 else -1
+                middle = sum(xs) / len(xs)
+                # A strand on the parting belongs to neither side.
+                extra += (middle > 6) - (middle < -6)
     assert abs(extra) < 5
 
 

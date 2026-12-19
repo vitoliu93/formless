@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .mannequin import Depth, solve
+from .mannequin import FLAT, Build, Depth, solve
 from .pose import Pose, Side
 
 GROUND = 1319
@@ -52,9 +52,9 @@ STANCES = {
 }
 
 
-def build(s: Stance) -> Pose:
+def build(s: Stance, sizes: Build = FLAT) -> Pose:
     """The front view of the figure in space. Nothing is lost while it has no depth."""
-    points = solve(s)
+    points = solve(s, sizes)
 
     def flat(name):
         x, y, _ = points[name]
