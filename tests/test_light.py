@@ -1,9 +1,10 @@
 from dataclasses import replace
 from functools import cache
+from itertools import pairwise
 from math import hypot
 
 import pytest
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageFilter
 
 from formless import light, volume, volume_study
 from formless.stances import GROUND
@@ -140,14 +141,135 @@ def test_a_farther_part_throws_no_shadow_on_a_nearer_one():
     )
 
 
+def number_is(*names):
+    return [255 * (v in {volume.PARTS[n] for n in names}) for v in range(256)]
+
+
+def count(area):
+    return area.histogram()[255]
+
+
+def without_arms(body):
+    """The volume with the arms taken away, as if the light went through them."""
+    arms = {volume.PARTS[p] for p in ARMS}
+    part = body.part.point([0 if v in arms else v for v in range(256)])
+    rest = tuple(item for item in body.parts if item.part not in ARMS)
+    mask = part.point(lambda v: 255 if v else 0)
+    return replace(body, part=part, mask=mask, parts=rest)
+
+
+def in_the_way(body, x, y, sun):
+    """How far the ray from this pixel to the sun goes into an arm, below 0 outside."""
+    start = x / volume.S, GROUND - y / volume.S, body.depth.getpixel((x, y))
+    size = hypot(*sun)
+    best = -1e6
+    for rod in (item for item in body.parts if item.part in ARMS):
+        for step in range(1, 160):
+            q = [c + 3 * step * d / size for c, d in zip(start, sun, strict=True)]
+            along = [b - a for a, b in zip(rod.a, rod.b, strict=True)]
+            off = [c - a for c, a in zip(q, rod.a, strict=True)]
+            t = sum(c * d for c, d in zip(off, along, strict=True))
+            t = min(1, max(0, t / sum(c * c for c in along)))
+            gap = [c - t * d for c, d in zip(off, along, strict=True)]
+            best = max(best, rod.radius - hypot(*gap))
+    return best
+
+
+def test_the_shadow_of_an_arm_has_the_shape_of_the_whole_arm():
+    body = figure("late")
+    sun = (-0.5, 0.78, 0.38)
+    image, bare = light.shade(body, sun), light.shade(without_arms(body), sun)
+    inside = shaded = 0
+    for x, y, n in listed(body, ["torso", "skirt"], 199):
+        if toward(n, sun) < 0.25 or bare.getpixel((x, y)) < 100:
+            continue
+        # The middle of the arm, also where the other arm hides it from the viewer.
+        if in_the_way(body, x, y, sun) > 2:
+            inside += 1
+            shaded += image.getpixel((x, y)) <= 66
+    assert inside > 40
+    assert shaded > 0.97 * inside
+
+
+@pytest.mark.parametrize("name", ["late", "wind", "waiting"])
+def test_a_shadow_on_the_body_has_no_crumbs(name):
+    body = figure(name)
+    sun = (-0.5, 0.78, 0.38)
+    box = body.mask.getbbox()
+    deep = light.shadowed(body, box, light.sunlight(sun))
+    dark = deep.point(lambda v: v).convert("F")
+    shadow = Image.new("L", deep.size)
+    shadow.putdata([255 * (v > 0) for v in dark.get_flattened_data()])
+    part = body.part.resize(deep.size, Image.Resampling.NEAREST, box)
+    cloth = {volume.PARTS["skirt"], volume.PARTS["torso"]}
+    on = part.point([255 * (v in cloth) for v in range(256)])
+    inner = on.filter(ImageFilter.MinFilter(9))
+    for image in (shadow, ImageChops.invert(shadow)):
+        # What a small brush cannot paint is a crumb or a tooth.
+        kept = image.filter(ImageFilter.MinFilter(5)).filter(ImageFilter.MaxFilter(5))
+        lost = ImageChops.darker(ImageChops.subtract(image, kept), inner)
+        assert lost.histogram()[255] < 0.004 * inner.histogram()[255]
+
+
+def test_no_light_leaks_along_the_edge_of_a_part_in_the_shadow():
+    body = figure("waiting")
+    image = light.shade(body, (0.5, 0.78, 0.38))
+    arm = body.part.point(number_is("left.upper_arm", "left.forearm"))
+    box = arm.getbbox()
+    low = box[1] + (box[3] - box[1]) // 3
+    arm = arm.crop((box[0], low, box[2], box[3]))
+    lit = image.crop((box[0], low, box[2], box[3])).point(lambda v: 255 * (v > 90))
+    assert count(ImageChops.darker(arm, lit)) < 0.001 * count(arm)
+
+
+def test_the_torso_throws_no_shadow_on_the_skirt_that_hangs_from_it():
+    body = figure("looking")
+    sun = (0, 0.95, 0.31)
+    image = light.shade(body, sun)
+    rest = tuple(p for p in body.parts if p.part != "torso")
+    bare = light.shade(replace(body, parts=rest), sun)
+    spots = [q[:2] for q in listed(body, ["skirt", "torso"], 31)]
+    changed = [q for q in spots if abs(image.getpixel(q) - bare.getpixel(q)) > 4]
+    # Only the last pixel beside an arm may differ.
+    assert len(changed) < 0.01 * len(spots)
+
+
+def test_the_shadow_of_the_hem_has_no_teeth():
+    body = figure("late")
+    image = light.shade(body, (-0.5, 0.78, 0.38))
+    thigh = body.part.point(
+        [255 * (v == volume.PARTS["left.thigh"]) for v in range(256)]
+    )
+    rows = range(*thigh.getbbox()[1::2])
+    wide = thigh.width
+    hem = next(y for y in rows if count(thigh.crop((0, y, wide, y + 1))) > 100)
+    x0, _, x1, _ = thigh.crop((0, hem, wide, hem + 1)).getbbox()
+    ends = []
+    for x in range(x0 + 12, x1 - 50, 2):
+        column = [y for y in range(hem, hem + 160) if thigh.getpixel((x, y))]
+        dark = [image.getpixel((x, y)) <= 66 for y in column[6:]]
+        # The hem shades the top of the thigh, and each column has one edge.
+        assert dark[0]
+        assert sum(a != b for a, b in pairwise(dark)) <= 1
+        ends.append(dark.index(False) if False in dark else len(dark))
+    assert max(abs(a - b) for a, b in pairwise(ends)) < 8
+
+
+def test_the_legs_under_the_skirt_throw_no_shadow_on_it():
+    body = figure("waiting")
+    sun = (0.5, 0.78, 0.38)
+    image = light.shade(body, sun)
+    legs = tuple(p for p in body.parts if not p.part.endswith("thigh"))
+    bare = light.shade(replace(body, parts=legs), sun)
+    for x, y, _ in listed(body, ["skirt"], 31):
+        assert image.getpixel((x, y)) == bare.getpixel((x, y))
+
+
 def test_folded_arms_throw_a_shadow_on_the_chest():
     body = figure("late")
     sun = (-0.5, 0.6, 0.62)
     image = light.shade(body, sun)
-    arms = {volume.PARTS[p] for p in ARMS}
-    bare_part = body.part.point([0 if v in arms else v for v in range(256)])
-    bare_mask = bare_part.point(lambda v: 255 if v else 0)
-    bare = light.shade(replace(body, part=bare_part, mask=bare_mask), sun)
+    bare = light.shade(without_arms(body), sun)
     shaded = [
         (x, y, n)
         for x, y, n in listed(body, ["torso"])
