@@ -1,20 +1,24 @@
 """One set of outlines feeds both the silhouette and the pencil strokes."""
 
-from itertools import product
-from math import atan2, cos, degrees, hypot, pi, radians, sin
+from dataclasses import replace
+from itertools import combinations, pairwise, product
+from math import atan2, cos, degrees, hypot, inf, pi, radians, sin, sqrt
 from random import Random
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-from .anatomy import add, arm, forward, grip, leg, normals, smooth, unit
+from .anatomy import add, arm, forward, grip, leg, limb, normals, smooth, unit
 from .mannequin import FLAT, solve
-from .pose import Pose, between
+from .pose import Pose, Side, between
 from .replay import Recording
 from .stances import GROUND, Stance
 from .stroke import Sample, Stroke
 
 S = 2
 SIZE = (1000, 1460)
+SPINE = ("head", "neck", "waist")
+# The least turn from a front view at which each outline is a full side view.
+CHEST, HIPS, HEAD, FOOT = 25, 40, 40, 40
 
 
 def gust(s: Stance) -> float:
@@ -26,6 +30,56 @@ def gust(s: Stance) -> float:
     return min(1.0, max(0.1, 0.1 + (spread - 10) / 45 + lean / 120))
 
 
+def mirrored(p: Pose, s: Stance) -> tuple[Pose, Stance]:
+    """The mirror image. The sides are exchanged, so `right` is picture right again."""
+
+    def flip(side):
+        return Side(*((p.size[0] - x, y) for x, y in vars(side).values()))
+
+    def swap(pair, sign=-1):
+        return tuple(tuple(sign * a for a in row) for row in pair[::-1])
+
+    other = {"left": "right", "right": "left"}
+    d = s.depth
+    depth = replace(
+        d,
+        legs=swap(d.legs, 1),
+        arms=swap(d.arms, 1),
+        feet=tuple(180 - a for a in d.feet[::-1]),
+        turn=tuple(-a for a in d.turn),
+        head=-d.head,
+    )
+    stance = replace(
+        s,
+        hip_x=p.size[0] - s.hip_x,
+        legs=swap(s.legs),
+        spine=tuple(-a for a in s.spine),
+        shoulders=-s.shoulders,
+        arms=swap(s.arms),
+        lead=other.get(s.lead),
+        depth=depth,
+    )
+    pose = replace(
+        p,
+        **{k: (p.size[0] - getattr(p, k)[0], getattr(p, k)[1]) for k in SPINE},
+        left=flip(p.right),
+        right=flip(p.left),
+        support=other.get(p.support, p.support),
+        lead=other.get(p.lead),
+    )
+    return pose, stance
+
+
+def side_on(angle: float, full: float) -> float:
+    """How much of a side view shows: 1 from `full` to 90 degrees, 0 at 0 and 180.
+
+    The outlines for a slight turn are those of a side view. They lose their depth
+    only when the figure comes closer to a front view than `full`.
+    """
+    t = sin(radians(angle))
+    return t if cos(radians(angle)) < 0 else min(1.0, t / sin(radians(full)))
+
+
 def slack(joints) -> float:
     """How far hair leaves the back to hang straight down, 0 to 1, by torso lean."""
     a, b = joints["pelvis"], joints["chest"]
@@ -34,8 +88,8 @@ def slack(joints) -> float:
     return t * t * (3 - 2 * t)
 
 
-def tress(root, steps, aim, phase, wind, push=None):
-    """Centre line of one lock: it turns to the wind, and push keeps it off the back."""
+def tress(root, steps, aim, phase, blow, push=None):
+    """Centre line of one lock: it turns to the breeze, and push keeps it off the back."""
     q = root
     path = [q]
     for k in range(steps):
@@ -43,8 +97,8 @@ def tress(root, steps, aim, phase, wind, push=None):
         ease = min(1.0, t / 0.4)
         a = radians(
             aim * ease * ease * (3 - 2 * ease)
-            - 20 * wind * t * t
-            + (7 + 17 * wind) * t * sin(2 * pi * 1.25 * t + phase)
+            - 20 * blow * t * t
+            + (7 + 17 * blow) * t * sin(2 * pi * 1.25 * t + phase)
         )
         q = (q[0] + 10 * sin(a), q[1] + 10 * cos(a))
         if push:
@@ -107,6 +161,19 @@ def tuck_in(thigh, hip, clothed):
     return out
 
 
+def resized(area, by):
+    """Grow a mask by this many points, or shrink it when the number is negative."""
+    box = area.getbbox()
+    if box is None:
+        return area
+    size = 2 * abs(by) + 1
+    kind = ImageFilter.MaxFilter(size) if by > 0 else ImageFilter.MinFilter(size)
+    box = (box[0] - size, box[1] - size, box[2] + size, box[3] + size)
+    out = Image.new("L", area.size, 0)
+    out.paste(area.crop(box).filter(kind), box[:2])
+    return out
+
+
 def pieces(area):
     """The connected parts of a mask."""
     area = area.copy()
@@ -139,11 +206,21 @@ def scraps(hair, solid):
 
 def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
     rng = Random(seed)
-    wind = gust(s)
+    gale = gust(s)
+    # Draw a figure that faces picture right as its mirror image, then turn it back.
+    flip = bool(s.depth) and sum(sin(radians(a)) for a in s.depth.turn) < -1e-9
+    if flip:
+        p, s = mirrored(p, s)
+    # The breeze goes from the front of the figure to its back.
+    blow = gale * max(0.0, side_on(s.depth.turn[0], HIPS)) if s.depth else gale
+
+    def ahead_by(side):
+        """How far the foot points to picture left: 1 is a side view, 0 is end-on."""
+        return (side.ankle[0] - side.toe[0]) / abs(FLAT.toe[0]) if s.depth else 1
 
     def shoe(side):
         a = side.ankle
-        r = (a[0] - side.toe[0]) / abs(FLAT.toe[0]) if s.depth else 1
+        r = ahead_by(side)
         foot = [
             (a[0] + 13, a[1] - 8),
             (a[0] + 19, GROUND - 37),
@@ -159,6 +236,16 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
             (side.toe[0] + 53 * r, GROUND - 30),
             (a[0] - 12, a[1] + 2),
         ]
+        blunt = max(0.0, 1 - abs(r) / cos(radians(90 - FOOT)))
+        if blunt or r < 0:
+            q = 1 if r >= 0 else -1
+            ends = (13, 16, 23, 23, 8, 0, -8, -23, -25, -23, -19, -15, -13)
+            foot = [
+                (a[0] + q * (q * (x - a[0]) * (1 - blunt) + e * blunt), y)
+                if i not in (0, 1, 12) or r >= 0
+                else (a[0] - (x - a[0]) * (1 - blunt) - e * blunt, y)
+                for i, ((x, y), e) in enumerate(zip(foot, ends, strict=True))
+            ]
         return [(x, min(y, GROUND)) for x, y in smooth(foot, n=4)]
 
     c, w, pe = p.shoulders, p.waist, p.pelvis
@@ -166,6 +253,19 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
     uh = unit(p.left.hip, p.right.hip)
     up = unit(w, c)
     v = unit(w, pe)
+
+    def level(line, rise, angle, full):
+        """Keep the width of a body that is nearly side-on square to the spine."""
+        share = min(1.0, abs(cos(radians(angle))) / cos(radians(full)))
+        if share == 1:
+            return line
+        way = 1 if cos(radians(angle)) >= 0 else -1
+        square = (-rise[1] * way, rise[0] * way)
+        return unit((0, 0), add((0, 0), (share, line), (1 - share, square)))
+
+    if s.depth:
+        u = level(u, up, s.depth.turn[1], 55)
+        uh = level(uh, (-v[0], -v[1]), s.depth.turn[0], 55)
     rib = between(c, w, 0.55)
     deep = solve(s) if s.depth else None
 
@@ -176,9 +276,23 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
         r = min(1.0, hypot(b[0] - a[0], b[1] - a[1]) / full)
         return (r * r + 0.62**2 * (1 - r * r)) ** 0.5
 
+    def hip(k):
+        """The hip below the shoulder on side k. A twisted body has both at one x."""
+        return p.side("left" if k * twist < 0 else "right").hip
+
+    twist = -1 if s.depth and u[0] * uh[0] < 0 else 1
+    ux = (uh[0] * twist, uh[1] * twist)
     ks = seen(p.left.shoulder, p.right.shoulder, 2 * FLAT.shoulder)
     kh = seen(p.left.hip, p.right.hip, FLAT.pelvis)
-    turn = max(0.0, min(1.0, (p.left.elbow[0] - p.left.shoulder[0]) / 100))
+    # One fixed order of the parts fits a figure turned as in the first drawings. Any
+    # other view sorts the parts by their depth, one overlap at a time.
+    sort = deep and not (
+        HIPS - 1 <= s.depth.turn[0] <= 56
+        and CHEST - 1 <= s.depth.turn[1] <= 56
+        and HEAD - 1 <= s.depth.head <= 86
+    )
+    inward = 0 if sort else p.left.elbow[0] - p.left.shoulder[0]
+    turn = max(0.0, min(1.0, inward / 100))
     front = between(p.left.shoulder, c, 0.57 * turn)
     half = [
         lambda k, o: add(
@@ -189,11 +303,9 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
         lambda k, o: add(o, (17 * ks * k, u), (-5, up)),
         lambda k, o: add(o, (13 * ks * k, u), (-34, up)),
         lambda k, o: add(rib, (ks * (72 * k + (16 * turn if k < 0 else 0)), u)),
-        lambda k, o: add(w, (59 * kh * k, uh)),
-        lambda k, o: add(p.side("left" if k < 0 else "right").hip, (36 * kh * k, uh)),
-        lambda k, o: add(
-            p.side("left" if k < 0 else "right").hip, (22 * kh * k, uh), (45, v)
-        ),
+        lambda k, o: add(w, (59 * kh * k, ux)),
+        lambda k, o: add(hip(k), (36 * kh * k, ux)),
+        lambda k, o: add(hip(k), (22 * kh * k, ux), (45, v)),
     ]
     torso = smooth(
         [f(-1, front) for f in half]
@@ -208,28 +320,32 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
         t = (hem_y - side.hip[1]) / (side.knee[1] - side.hip[1])
         return between(side.hip, side.knee, min(1.0, max(0.0, t)))[0]
 
+    # From behind, the left hip is at picture right.
+    hip_l, hip_r = p.left.hip, p.right.hip
+    if uh[0] < 0:
+        hip_l, hip_r, uh = hip_r, hip_l, (-uh[0], -uh[1])
     xs = [thigh_x(p.left), thigh_x(p.right)]
-    xl, xr = min(xs) - 50 * kh + 14 * wind, max(xs) + 46 * kh + 105 * wind
+    xl, xr = min(xs) - 50 * kh + 14 * blow, max(xs) + 46 * kh + 105 * blow
     phase = rng.uniform(0, 2 * pi)
     hem = [
         (
             xl + (xr - xl) * t,
             hem_y
-            - 58 * wind * t**1.6
-            + (5 + 9 * wind) * sin(4.2 * pi * t + phase) * (0.4 + 0.6 * t),
+            - 58 * blow * t**1.6
+            + (5 + 9 * blow) * sin(4.2 * pi * t + phase) * (0.4 + 0.6 * t),
         )
         for t in (i / 10 for i in range(11))
     ]
-    right_hip = add(p.right.hip, (40 * kh + 22 * wind, uh))
+    right_hip = add(hip_r, (40 * kh + 22 * blow, uh))
     skirt = smooth(
-        [add(w, (-44 * kh, uh)), add(p.left.hip, (-41 * kh, uh))]
+        [add(w, (-44 * kh, uh)), add(hip_l, (-41 * kh, uh))]
         + hem
-        + [add(between(right_hip, hem[-1]), (26 * wind, (1, 0))), right_hip]
+        + [add(between(right_hip, hem[-1]), (26 * blow, (1, 0))), right_hip]
         + [add(w, (44 * kh, uh))]
     )
     folds = [
         smooth(
-            [between(top, h, 0.32), add(between(top, h, 0.68), (9 * wind, (1, 0))), h],
+            [between(top, h, 0.32), add(between(top, h, 0.68), (9 * blow, (1, 0))), h],
             False,
         )
         for i, h in enumerate(hem)
@@ -238,20 +354,73 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
     ]
 
     tilt = radians(s.pitch)
+    # Seen from the front the head is narrower and the nose no longer stands out.
+    facing = radians(s.depth.head) if s.depth else pi / 2
+    look = -1 if sin(facing) < 0 else 1
+    facing = atan2(abs(sin(facing)), cos(facing)) if s.depth else facing
+    across = side_on(degrees(facing), HEAD) if s.depth else 1.0
+    deeper = sqrt(1 - across * across) * (1 if cos(facing) >= 0 else -1)
+    behind_head = max(0.0, -cos(facing)) if s.depth else 0.0
 
-    def loc(a, b):
+    # From behind, the hair falls over the nape however far the head is bowed.
+    nod = tilt * (1 - behind_head)
+
+    def loc(a, b, out=0.0):
+        """A point of the head: a to its back, b down, out to its near side."""
+        b += 0.17 * behind_head * (b + 90)
         return (
-            p.head[0] + a * cos(tilt) - b * sin(tilt),
-            p.head[1] + b * cos(tilt) + a * sin(tilt),
+            p.head[0]
+            + look * across * a * cos(nod)
+            - look * across * b * sin(nod)
+            + look * deeper * out,
+            p.head[1] + b * cos(nod) + a * sin(nod),
+        )
+
+    def rim(a, b):
+        """A point on the outline of the head, which tips only as far as it shows."""
+        t = tilt * across
+        squash = 1 - (1 - cos(tilt)) * abs(deeper)
+        return (
+            p.head[0] + look * a * cos(t) - look * b * sin(t),
+            p.head[1] + b * squash * cos(t) + a * sin(t),
         )
 
     def oval(a, b, rx, ry):
         return [
-            loc(a + rx * cos(i * pi / 24), b + ry * sin(i * pi / 24)) for i in range(48)
+            rim(a + rx * cos(i * pi / 24), b + ry * sin(i * pi / 24)) for i in range(48)
         ]
 
-    # Seen from the front the head is narrower and the nose no longer stands out.
-    facing = radians(s.depth.head) if s.depth else pi / 2
+    def round_head(a, b):
+        """Half the width of the head at this point of its side view."""
+        return 64 * sqrt(max(0, 1 - ((a - 18) / 72) ** 2 - ((b + 19) / 79) ** 2))
+
+    def combed(knots, way, t):
+        """The visible pieces of a hair line on the near or the far side of the head.
+
+        t goes from 0 at the hairline to 1 in the middle of the crown.
+        """
+        spots = []
+        for i, (a, b) in enumerate(knots):
+            # Every line starts in the middle of the brow.
+            out = way * (1 - t * t) * round_head(a, b) if i else 0.0
+            x, y = loc(a, b, out)
+            back = (a - 18) * cos(nod) - (b + 19) * sin(nod)
+            spots.append((x, y, out * across - back * deeper))
+        line = smooth([q[:2] for q in spots], False)
+        nearer = [
+            between((m[2], 0), (n[2], 0), j / 6)[0]
+            for m, n in pairwise(spots)
+            for j in range(6)
+        ] + [spots[-1][2]]
+        runs, run = [], []
+        for q, z in zip(line, nearer, strict=True):
+            if z > 0 or (z == 0 and way > 0):
+                run.append(q)
+            elif run:
+                runs.append(run)
+                run = []
+        return [r for r in (*runs, run) if len(r) > 2]
+
     side = min(1.0, max(0.0, (78 * sin(facing) - 60) / 18))
     full = [
         (-44, -56),
@@ -269,7 +438,7 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
     ]
     profile = smooth(
         [
-            loc(a * side + f[0] * (1 - side), b * side + f[1] * (1 - side))
+            rim(a * side + f[0] * (1 - side), b * side + f[1] * (1 - side))
             for f, (a, b) in zip(
                 full,
                 [
@@ -291,28 +460,35 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
         ]
     )
     away = sin(facing)
-    hair, locks = (
-        [oval(18 * away, -19 - 9 * (1 - away), 64 + 8 * away, 70 + 9 * away)],
-        [],
-    )
-    for j in range(4):
-        locks.append(
-            smooth(
-                [
-                    loc(a, b)
-                    for a, b in [
-                        (-62 + 6 * j, -31 - 9 * j),
-                        (-41 + 11 * j, -46 - 5 * j),
-                        (-12 + 10 * j, -6 - 8 * j),
-                        (24 + 8 * j, 24 - 8 * j),
-                        (44 + 6 * j, 53 - 5 * j),
-                    ]
-                ],
-                False,
-            )
-        )
+    cap_middle = (18 * away, -19 - 9 * (1 - away) + 18 * behind_head)
+    wide, tall = 64 + 8 * away + 4 * behind_head, 70 + 9 * away + 20 * behind_head
+    hair, locks = [oval(*cap_middle, wide, tall)], []
+    for j, way in product(range(4), (1, -1)):
+        knots = [
+            (-62 + 6 * j, -31 - 9 * j),
+            (-41 + 11 * j, -46 - 5 * j),
+            (-12 + 10 * j, -6 - 8 * j),
+            (24 + 8 * j, 24 - 8 * j),
+            (44 + 6 * j, 53 - 5 * j),
+        ]
+        if way > 0 or abs(deeper) > 0.5:
+            locks += combed(knots, way, j / 5)
+    capped = len(locks)
     # Hair hangs from the back of the head. It is behind a body that faces us.
-    faces_us = bool(deep) and s.depth.turn[1] < 90
+    faces_us = bool(deep) and cos(radians(s.depth.turn[1])) > 1e-9
+    pinned = 0.0
+    if deep:
+        slant = cos(radians(s.depth.turn[1]))
+        broad = side_on(s.depth.turn[1], CHEST)
+        pinned = max(0.0, 2 * broad - 1 if slant > 0 else 1 + 2.5 * slant)
+
+    def edges(outline, y):
+        """Where a closed outline passes this height."""
+        return [
+            a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1])
+            for a, b in zip(outline, outline[1:] + outline[:1], strict=True)
+            if (a[1] > y) != (b[1] > y)
+        ]
 
     def back(y):
         """The edge of the torso on the side of the back, at this height."""
@@ -320,7 +496,7 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
         return max(xs) if xs else None
 
     loose = slack(deep) if deep else 0.0
-    breeze = wind * (1 - loose)
+    breeze = blow * (1 - loose)
     # Hair stays along the back until it is nearly straight down, then comes forward.
     hangs = loose > 0.8
 
@@ -328,7 +504,7 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
         def push(q):
             edge = back(q[1])
             if edge is not None and q[0] < edge + 5 * (i - 3):
-                pull = 0.0 if hangs else 0.3
+                pull = 0.0 if hangs else 0.3 * pinned
                 return q[0] + pull * (edge + 5 * (i - 3) - q[0]), q[1]
             return q
 
@@ -336,16 +512,26 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
 
     strands = []
     for i in range(9):
-        phi = radians(-53 + 93 * i / 8) - tilt * loose
+        phi = radians(-53 + 93 * i / 8) - nod * loose
         b = 72 * sin(phi)
-        q = loc(58 * cos(phi), b)
+        a = 58 * cos(phi)
+        q = loc(a, b, (4 * i % 9 - 4) / 4 * max(0.0, round_head(a, b) - 17))
+        if deeper:
+            # Keep the root, which is 19 wide on each side, inside the hair cap.
+            middle, level_y = rim(*cap_middle)
+            top = min(y for _, y in hair[0])
+            y = max(q[1], level_y - 0.75 * (level_y - top))
+            xs = edges(hair[0], y) or [middle]
+            low, high = min(xs) + 22, max(xs) - 22
+            x = min(high, max(low, q[0])) if low < high else middle
+            q = (x, y)
         length = (215 + 95 * rng.random()) * (1 + 0.3 * breeze) + (72 - b) * 0.75
         aim = 74 * breeze + rng.uniform(-9, 9)
         ph = rng.uniform(0, 2 * pi)
         steps = int(length / 10)
         if loose:
             steps = max(2, min(steps, int((GROUND - 20 - q[1]) / 10)))
-        path = tress(q, steps, aim, ph, breeze, off_back(i) if faces_us else None)
+        path = tress(q, steps, aim, ph, breeze, off_back(i) if pinned else None)
         left, right = [], []
         for k, q in enumerate(path):
             d = unit(path[max(k - 1, 0)], path[min(k + 1, steps)])
@@ -360,6 +546,36 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
     def raised(side):
         return side.hand[1] < p.neck[1]
 
+    def calf(side):
+        """Thigh and shin. End-on, the calf shows the same on both sides."""
+        front = forward(side)
+        share = min(1.0, abs(ahead_by(side)) / cos(radians(90 - FOOT)))
+        if share == 1:
+            return leg(side, front)
+
+        def both(fore, back):
+            mean = [(a + b) / 2 for a, b in zip(fore, back, strict=True)]
+            return [
+                [m + (a - m) * share for a, m in zip(edge, mean, strict=True)]
+                for edge in (fore, back)
+            ]
+
+        return [
+            limb(
+                side.hip,
+                side.knee,
+                *both([35, 38, 35, 27, 25], [35, 34, 29, 23, 21]),
+                front,
+            ),
+            limb(
+                side.knee,
+                side.ankle,
+                *both([25, 21, 19, 16, 13, 11, 11], [21, 27, 31, 27, 18, 12, 12]),
+                front,
+                -0.015 * share,
+            ),
+        ]
+
     ahead = forward(p.left)
     clasp, hold = grip(p.left, p.right), grip(p.right, p.left)
     far, far_seams = arm(p.left, front, ahead, clasp)
@@ -367,9 +583,7 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
     crossed = hold > 0.5 or (p.left.wrist[0] > c[0] and p.left.elbow[0] < c[0])
     clasped = clasp > 0.5 and not crossed
     up_far, up_near = raised(p.left), raised(p.right)
-    left_leg, right_leg = (
-        [*leg(side, forward(side)), shoe(side)] for side in (p.left, p.right)
-    )
+    left_leg, right_leg = ([*calf(side), shoe(side)] for side in (p.left, p.right))
     split = 1 if crossed else 2 if clasped else 3
     behind, over = ([], far) if up_far else (far[:split], far[split:])
     near_top = up_near or crossed
@@ -412,7 +626,7 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
             ]
             fore = [o for o, front in zip(outlines, split[side], strict=True) if front]
             layers[side] = (back, fore, seams if split[side][2] else [])
-        cap_locks, tail_locks = locks[:4], locks[4:]
+        cap_locks, tail_locks = locks[:capped], locks[capped:]
         tail = hair[1:]
         groups = [
             (0.5, layers["left"][0] + layers["right"][0], []),
@@ -515,9 +729,170 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
                 else:
                     folded[id(upper)] = fore
 
+    if sort:
+        near_by = max(0.0, side_on(s.depth.turn[0], HIPS))
+        tail_group = (0.68, tail, tail_locks)
+        head_group = (0.68, [profile, hair[0]], cap_locks)
+        from_behind = cos(facing) < 0
+        # Hair on the back goes on from the cap with no line between them.
+        on_back = from_behind and not hangs
+        legs = [
+            (0.725 - 0.175 * near_by, left_leg, [], "left.knee"),
+            (0.725 + 0.175 * near_by, right_leg, [], "right.knee"),
+        ]
+        arms = [
+            (0.775 - 0.075 * near_by, far, far_seams, "left.wrist"),
+            (0.775 + 0.075 * near_by, near, near_seams, "right.wrist"),
+        ]
+        for pair in (legs, arms):
+            pair.sort(key=lambda group: deep[group[3]][2])
+        groups = [
+            *(group[:3] for group in legs),
+            *([] if from_behind else [tail_group]),
+            (0.8, [torso, neck, skirt], folds),
+            *([tail_group] if from_behind else []),
+            head_group,
+            *(group[:3] for group in arms),
+        ]
+        joints = deep | {
+            "knees": tuple(
+                (a + b) / 2
+                for a, b in zip(deep["left.knee"], deep["right.knee"], strict=True)
+            )
+        }
+
+        def along(*chain):
+            """Z of a chain of bones where it passes nearest to a picture point."""
+
+            def z(q):
+                found = []
+                for a, b in pairwise(chain):
+                    m, n = joints[a], joints[b]
+                    run, rise = n[0] - m[0], n[1] - m[1]
+                    x, y = q[0] - m[0], GROUND - q[1] - m[1]
+                    t = (x * run + y * rise) / (run * run + rise * rise or 1)
+                    t = min(1.0, max(0.0, t))
+                    off = hypot(x - run * t, y - rise * t)
+                    found.append((off, m[2] + (n[2] - m[2]) * t))
+                return min(found)[1]
+
+            return z
+
+        body = along("pelvis", "waist", "chest")
+
+        root = deep["head"][2] - 58 * cos(facing)
+
+        def fall(q):
+            """Hair lies on the back, or hangs straight down from the head."""
+            return root if hangs else body(q) - 70 * cos(radians(s.depth.turn[1]))
+
+        # Each part: the unit it belongs to, its kind, its outline and its depth.
+        solids = [
+            ("trunk", "torso", torso, body),
+            ("trunk", "neck", neck, along("chest", "neck", "head")),
+            ("trunk", "skirt", skirt, along("pelvis", "knees")),
+            ("head", "head", profile, along("head", "head")),
+            ("head", "head", hair[0], along("head", "head")),
+            ("tail", "tail", tail, fall),
+        ]
+        bones_of_leg = (("hip", "knee"), ("knee", "ankle"), ("heel", "toe"))
+        for name, outlines, shapes in (
+            ("left", far, left_leg),
+            ("right", near, right_leg),
+        ):
+            solids += [
+                (f"{name} {kind}", kind, part, along(f"{name}.{a}", f"{name}.{b}"))
+                for kind, parts, bones in (
+                    ("arm", outlines, parts_of_arm),
+                    ("leg", shapes, bones_of_leg),
+                )
+                for part, (a, b) in zip(parts, bones, strict=True)
+            ]
+        under = {
+            ("leg", "skirt"): inf,
+            ("leg", "torso"): 60,
+            ("neck", "head"): 60,
+            ("torso", "head"): 60,
+            ("torso", "arm"): 10,
+            ("skirt", "arm"): 10,
+            ("tail", "head"): inf,
+            ("tail", "torso"): 25,
+            ("tail", "neck"): 25,
+        }
+
+        def favour(a, b):
+            """How far part a may be nearer than part b and still go under it."""
+            if a[0] == b[0]:
+                return {"trunk": 60, "head": inf}.get(a[0], 15)
+            if on_back and {a[0], b[0]} == {"head", "tail"}:
+                return inf
+            kinds = (a[1], b[1])
+            return under.get(kinds, -under.get(kinds[::-1], 0))
+
+        areas = [cover(o if unit == "tail" else [o]) for unit, _, o, _ in solids]
+        rims = [resized(area, 2) for area in areas]
+        cores = [resized(area, -2) for area in areas]
+        blank = Image.new("L", SIZE, 0)
+        hides = {id(part): blank for _, _, part, _ in solids}
+        hides_lines = dict(hides)
+        # Arm parts that go behind a thigh. They go behind the skirt on it as well.
+        tucked = set()
+        hides_tail = blank
+
+        def bury(m, n, box, piece, gain, lift):
+            """Hide this piece of part m behind part n."""
+            nonlocal hides_tail
+            (unit, kind, part, _), (other, _, cover_part, _) = solids[m], solids[n]
+            key = id(part)
+            if kind == "arm" and cover_part in (left_leg[0], right_leg[0]):
+                tucked.add(key)
+            # Round ends that meet at a joint are one line. The first part keeps it.
+            joint_below = unit == other and kind in ("arm", "leg") and m < n
+            spot = blank.copy()
+            spot.paste(piece, box[:2])
+            spot = ImageChops.darker(spot, (cores if joint_below else areas)[n])
+            hides[key] = ImageChops.lighter(hides[key], spot)
+            if kind == "tail" and other in ("trunk", "head"):
+                hides_tail = ImageChops.lighter(hides_tail, spot)
+            if not one_mass(unit, other) or gain > lift:
+                hides_lines[key] = ImageChops.lighter(hides_lines[key], spot)
+
+        def one_mass(unit, other):
+            return unit == other or on_back and {unit, other} == {"head", "tail"}
+
+        pairs = sorted(
+            combinations(range(len(solids)), 2),
+            key=lambda pair: {solids[k][1] for k in pair} == {"skirt", "arm"},
+        )
+        for m, n in pairs:
+            a, b = solids[m], solids[n]
+            shared = ImageChops.darker(rims[m], rims[n])
+            box = shared.getbbox()
+            if box is None:
+                continue
+            under_b, under_a = favour(a, b), favour(b, a)
+            if {a[1], b[1]} == {"skirt", "arm"} and {id(a[2]), id(b[2])} & tucked:
+                under_b = inf if b[1] == "skirt" else -inf
+                under_a = -under_b
+            patch = shared.crop(box)
+            whole = inf in (under_b, under_a) or "tail" in (a[0], b[0])
+            for piece in [patch] if whole else pieces(patch):
+                dots = [
+                    divmod(k, piece.width) for k, v in enumerate(piece.tobytes()) if v
+                ]
+                q = (
+                    box[0] + sum(x for _, x in dots) / len(dots),
+                    box[1] + sum(y for y, _ in dots) / len(dots),
+                )
+                gain = b[3](q) - a[3](q)
+                if gain + under_b > 0:
+                    bury(m, n, box, piece, gain, under_b)
+                if under_a - gain > 0:
+                    bury(n, m, box, piece, -gain, under_a)
+
     # Hair that hangs free is beside the head: over the body, under the face.
     veil = None
-    if deep and hangs:
+    if deep and hangs and not sort:
         groups.append((0.68, tail, tail_locks))
         skull = cover([profile, hair[0]])
         veil = ImageChops.subtract(cover(tail), skull)
@@ -525,7 +900,14 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
     mask = Image.new("L", (SIZE[0] * S, SIZE[1] * S), 0)
     pen = ImageDraw.Draw(mask)
     scrap = None
-    if deep and not hangs:
+    if sort and not hangs:
+        loose_hair = ImageChops.subtract(cover(tail), hides_lines[id(tail)])
+        scrap = scraps(loose_hair, cover([torso, neck, skirt, *far, *near]))
+        if scrap:
+            for seen_hair in (hides, hides_lines):
+                key = id(tail)
+                seen_hair[key] = ImageChops.lighter(seen_hair[key], scrap)
+    if deep and not hangs and not sort:
         g = next(
             g for g, (_, ps, _) in enumerate(groups) if any(q is tail[0] for q in ps)
         )
@@ -603,6 +985,9 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
             whole += run >= 4 and 2 * run >= len(points)
         return 2 * whole >= len(lines)
 
+    # The light stays at the same side of the picture when the figure is mirrored.
+    light = -0.6 if flip else 0.6
+
     def trace(pts, closed, covers, weight, clip=None, joins=False):
         pts = resample(pts, 5.0, closed)
         m = len(pts)
@@ -621,7 +1006,7 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
             a = pts[(i - 1) % m if closed else max(i - 1, 0)]
             b = pts[(i + 1) % m if closed else min(i + 1, m - 1)]
             d = unit(a, b)
-            shade = max(0.0, turn * (0.6 * d[1] - 0.8 * d[0])) if closed else 0.3
+            shade = max(0.0, turn * (light * d[1] - 0.8 * d[0])) if closed else 0.3
             marks.append((q[0], q[1], 0.76 + 0.34 * shade))
         if under:
             # A short piece runs on to the line it joins, or it reads as a stray dash.
@@ -647,12 +1032,15 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
             if mark:
                 run.append(mark)
             else:
-                emit(run, weight)
+                # A short piece of a covered outline reads as a stray dash.
+                if not (sort and closed and len(run) < 7):
+                    emit(run, weight)
                 run = []
 
     skirt_pixels = cover([skirt])
 
     def hatch(parts, occlusion, spacing, pressure, slope):
+        slope = -slope if flip else slope
         field = cover(parts)
         points = [q for part in parts for q in part]
         x0, x1 = min(q[0] for q in points), max(q[0] for q in points)
@@ -675,17 +1063,21 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
         ]
     )
     shoulder_mask = ImageChops.darker(joint, cap)
+    if sort:
+        # A shoulder needs its line where it stands out against the hair.
+        beside_hair = ImageChops.subtract(cover(tail), hides_tail)
+        shoulder_mask = ImageChops.subtract(shoulder_mask, beside_hair)
     for g, (weight, parts, lines) in enumerate(groups):
         if veil:
             rest = cover([q for _, ps, _ in groups[g + 1 : -1] for q in ps])
-            later = skull if parts is tail else ImageChops.lighter(rest, veil)
+            above_it = skull if parts is tail else ImageChops.lighter(rest, veil)
         else:
             above = [q for _, ps, _ in groups[g + 1 :] for q in ps]
             if any(part is torso for part in parts):
                 above = [q for q in above if id(q) not in ducked]
-            later = cover(above)
+            above_it = cover(above)
             if scrap and any(part is tail[0] for part in parts):
-                later = ImageChops.lighter(later, scrap)
+                above_it = ImageChops.lighter(above_it, scrap)
         for i, part in enumerate(parts):
             beside = parts[:i] + parts[i + 1 :]
             others = cover([q for q in beside if q is not folded.get(id(part))])
@@ -693,17 +1085,23 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
                 others = ImageChops.subtract(others, trunk)
             if id(part) in nearer:
                 # The hand comes last, so its finger lines use its cover too.
-                later = cover(nearer[id(part)])
+                above_it = cover(nearer[id(part)])
                 if veil:
-                    later = ImageChops.lighter(later, veil)
-            covers = (later, others)
-            if id(part) in ducked:
+                    above_it = ImageChops.lighter(above_it, veil)
+            covers = (above_it, others)
+            if sort:
+                covers = (
+                    (hides[id(part)],)
+                    if parts is not tail
+                    else (hides[id(tail)], others)
+                )
+            if id(part) in ducked and not sort:
                 covers += (cover(ducked[id(part)]),)
             if part is near[0] or part is far[0]:
                 covers += (shoulder_mask,)
-            if behind and parts is over and i == 0:
+            if behind and parts is over and i == 0 and not sort:
                 covers += (cover(behind[-1:]),)
-            trace(part, True, covers, weight, joins=id(part) in nearer)
+            trace(part, True, covers, weight, joins=id(part) in nearer and not sort)
             if part is near[0] or part is far[0]:
                 origin, elbow = (
                     (p.right.shoulder, p.right.elbow)
@@ -721,57 +1119,94 @@ def figure(p: Pose, s: Stance, seed: int = 42) -> tuple[Image.Image, Recording]:
                 )
                 if not deep or shown([seam], covers, cover([part])):
                     trace(seam, False, covers, weight, cover([part]))
+        if sort:
+            above_it = hides_lines[id(tail if parts is tail else parts[-1])]
         if lines is locks or lines is cap_locks:
             field = cover(hair)
             for i in range(25):
                 t = i / 24
-                arc = smooth(
-                    [
-                        loc(-60 + 39 * t, -39 - 47 * t),
-                        loc(-40 + 64 * t, -52 - 38 * t),
-                        loc(1 + 63 * t, -11 - 52 * t),
-                        loc(37 + 51 * t, 29 - 41 * t),
-                        loc(50 + 33 * t, 51 - 14 * t),
-                    ],
-                    False,
-                )
-                trace(arc, False, (later,), rng.uniform(0.32, 0.55), field)
+                knots = [
+                    (-60 + 39 * t, -39 - 47 * t),
+                    (-40 + 64 * t, -52 - 38 * t),
+                    (1 + 63 * t, -11 - 52 * t),
+                    (37 + 51 * t, 29 - 41 * t),
+                    (50 + 33 * t, 51 - 14 * t),
+                ]
+                for middle in (0, t) if deeper else (0,):
+                    arcs, others = combed(knots, 1, middle), combed(knots, -1, middle)
+                    if (
+                        arcs
+                        and others
+                        and hypot(*add(arcs[0][0], (-1, others[0][0]))) < 1
+                    ):
+                        # Both sides start in the middle of the brow: draw one line.
+                        arcs[0] = others.pop(0)[:0:-1] + arcs[0]
+                    for arc in arcs:
+                        press = rng.uniform(0.32, 0.55)
+                        trace(
+                            arc,
+                            False,
+                            (above_it,),
+                            press * (0.8 if deeper else 1),
+                            field,
+                        )
+                    for arc in others:
+                        press = deeper * deeper * rng.uniform(0.28, 0.48)
+                        trace(arc, False, (above_it,), press, field)
         if lines is locks or lines is tail_locks:
             field = cover(hair)
             for strand in strands:
-                trace(strand, False, (later,), rng.uniform(0.26, 0.46), field)
+                trace(strand, False, (above_it,), rng.uniform(0.26, 0.46), field)
         if lines is folds:
+            chest = hides_lines[id(torso)] if sort else above_it
+            # From behind, the neckline is nearly straight.
+            facing_us = cos(radians(s.depth.turn[1])) if deep else 1
+            dip = 1 if facing_us >= 0 else 0.4
+            span = max(0.35, min(1.0, abs(facing_us) / cos(radians(56))))
             collar = smooth(
                 [
-                    add(c, (x, u), (y, up))
+                    add(c, (span * x, u), (dip * y, up))
                     for x, y in [(-35, -9), (-19, -22), (14, -9), (39, 20)]
                 ],
                 False,
             )
-            trace(collar, False, (later,), 0.7, joint)
-            hatch([skirt], later, 7, 0.27, -1.85)
+            trace(collar, False, (chest,), 0.7, joint)
+            hatch([skirt], above_it, 7, 0.27, -1.85)
             belt = [add(w, (k, uh), (8 - 0.002 * k * k, v)) for k in range(-58, 59, 4)]
             for dy in (0, 9):
-                trace([(x, y + dy) for x, y in belt], False, (later,), 0.58, joint)
+                trace([(x, y + dy) for x, y in belt], False, (chest,), 0.58, joint)
         for side, leg_parts in [(p.left, left_leg), (p.right, right_leg)]:
             if parts is leg_parts:
-                hatch([parts[-1]], later, 4, 0.54, -0.8)
+                hatch([parts[-1]], above_it, 4, 0.54, -0.8)
                 a = side.ankle
+                strap = 18 - 7 * max(0.0, 1 - abs(ahead_by(side)) / sin(radians(FOOT)))
                 trace(
-                    [(a[0] - 18, a[1] + 6), (a[0], a[1] + 12), (a[0] + 18, a[1] + 4)],
+                    [
+                        (a[0] - strap, a[1] + 6),
+                        (a[0], a[1] + 12),
+                        (a[0] + strap, a[1] + 4),
+                    ],
                     False,
-                    (later,),
+                    (above_it,),
                     0.68,
                 )
-        if deep and lines in (far_seams, near_seams) and not shown(lines, (later,)):
+        if deep and lines in (far_seams, near_seams) and not shown(lines, (above_it,)):
             continue
         for line in lines:
             trace(
                 line,
                 False,
-                (later,),
+                (above_it,),
                 weight * 0.62,
                 skirt_pixels if lines is folds else None,
             )
 
+    if flip:
+        mask = mask.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        strokes = [
+            Stroke(
+                tuple(replace(q, x=round(mask.width - q.x, 2)) for q in stroke.samples)
+            )
+            for stroke in strokes
+        ]
     return mask, Recording(mask.size, tuple(strokes), 16, seed)
