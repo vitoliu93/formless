@@ -121,3 +121,52 @@ def steady(stance: Stance, least: float = 15.0, build: Build = FLAT) -> Stance
 ## 新姿态
 
 新姿态写在 `src/formless/poses.py` 的 `POSES` 里，每个是一个 `Intent`。`uv run formless-stances --poses --figures` 画出它们。
+
+## 侧张与歪头
+
+`Intent` 多两个字段，缺省值下所有现有结果不变。
+
+```python
+    spread: tuple[Lean, Lean] = (0, 0)  # left、right 手臂向本侧张开的角度
+    tilt: float = 0  # 头向侧面歪的角度，正值歪向 right 一侧
+```
+
+`Lean` 是一个数，或 `(上臂, 前臂, 手)` 三个数。一个数表示三段相同。
+
+- `spread` 只对 `free` 的手有效。手臂先按 `body.arms` 摆，再让每段向本侧倾斜这个角度：工作坐标系里 `left` 倾向 −Z，`right` 倾向 +Z。`arms` 为 0、`spread` 为 90 时，手臂水平伸向侧面。
+- 必须：`free` 以外的手带了非零 `spread` 时抛 `ValueError`。
+- 必须：每段 `spread` 在 −30 到 150 之间，否则抛 `ValueError`。
+- `tilt` 让颈到头这一段向侧面倾斜，头的轮廓跟着歪。它与 `body.pitch`（低头抬头）、`look`（转头）互不替代：只改 `tilt` 时，`pitch` 和头的朝向不变，肩、骨盆和脚不动。
+- 必须：`tilt` 的绝对值不超过 35，否则抛 `ValueError`。
+- 必须：结果通过 `audit` 和 `cross`。张开的手臂不穿过头。
+- 必须：贴头的手（`brow`、`temple`、`cheek`）在歪头之后仍满足手的位置表。
+
+## 人物比例
+
+人物比例写在 `src/formless/builds.py` 的 `BUILDS: dict[str, Build]` 里，`LABELS` 给中文名。`BUILDS["standard"]` 就是 `FLAT`。至少另有三套，彼此看得出是不同的人：头身比、腿长、肩宽、粗细至少各有一套不同。
+
+`Build` 可以加字段描述头的大小和肢体粗细，新字段必须有缺省值，`FLAT` 的值不变。
+
+- 必须：`arrange`、`pose`、`stand`、`steady`、`audit`、`cross`、`checked_pose` 和成图都读传入的 `build`，不在内部写死 `FLAT`。
+- 必须：`INTENTS` 和 `POSES` 里的每个意图，在每套比例上 `stand` 成功；或抛 `ValueError` 写明哪只手、哪个位置够不到。不成功的组合列在测试里，不超过总数的一成。
+- 必须：换比例之后重新求解接触，手的位置表按该比例的尺寸成立。表里的距离按 `build` 的手臂粗细缩放。
+- 必须：同一套比例下，换姿态时每根骨头的长度相同（±0.01）。
+- 必须：`build=FLAT` 时所有结果与现在逐字节相同。
+
+## 机位
+
+```python
+# src/formless/lens.py
+def shot(stance: Stance, yaw: float, build: Build = FLAT) -> Stance
+```
+
+`shot` 返回从绕人水平转了 `yaw` 度的相机看到的同一个人。`yaw` 为正时相机向画面右侧移动。人只摆一次：先 `stand`，再 `shot`。
+
+- 必须：`shot(s, 0)` 的关节与 `s` 相同。
+- 必须：`shot` 是刚体转动。任意两个关节的距离在转动前后相同（±0.01），高度不变。
+- 必须：`yaw` 取 −180 到 180 的任意值都能出图：骨架图、剪影、铅笔稿。背面看得到后脑和头发，看不到脸；手臂、腿和躯干的前后遮挡按转动后的深度决定。
+- 必须：不为某个机位或某个姿态写专用的轮廓修正。
+- `formless-stances` 加 `--yaw DEG`，对所画的每个人生效；加 `--around NAME`，把一个姿态按 0、45、…、315 八个机位画成一张合图 `around-NAME.png`。
+- 必须：不带这两个参数时成图逐字节不变。
+
+相机只水平转动。俯视和仰视的成图不在本合同内。
