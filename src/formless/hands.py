@@ -30,6 +30,7 @@ def tuck(stance, side, grip=ARM + 2, room=ARM - 4, build: Build = FLAT):
     the present one. The wrist is straight, so the hand lies across the arm it holds.
     """
     i = ("left", "right").index(side)
+    thick = build.limb
     points = solve(stance, build)
     now = tuple(
         w - e
@@ -51,7 +52,9 @@ def tuck(stance, side, grip=ARM + 2, room=ARM - 4, build: Build = FLAT):
         )
         found = solve(tried, build)
         palm, clear_of = apart(found, side)
-        if abs(palm - grip) <= 2 and clear_of >= room and not audit(found, build):
+        if abs(palm - grip * thick) > 2 * thick or clear_of < room * thick:
+            continue
+        if not audit(found, build):
             return tried
     raise ValueError(f"{side} 手放不到对侧上臂")
 

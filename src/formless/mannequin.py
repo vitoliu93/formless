@@ -26,6 +26,10 @@ class Build:
     toe: Point
     temple: tuple[float, float]
     trunk: float
+    head: float = 1
+    """Size of the drawn head: its outline and its jaw. `temple` is given at this size."""
+    limb: float = 1
+    """Thickness of the arms and the legs, and of the gap between a hand and its place."""
 
 
 FLAT = Build(
@@ -59,6 +63,9 @@ class Depth:
     the figure faces picture left and the `right` side is nearer the viewer."""
     head: float = 90
     """Where the face points, on the same scale: 90 is a profile, 0 faces the viewer."""
+    tilt: float = 0
+    """Roll of the head about its nose. Positive takes the crown to the `right` side.
+    The bone from the neck to the head already has it."""
 
 
 def step(origin: Point, length: float, angle: float, depth: float, up=False) -> Point:
@@ -253,5 +260,6 @@ def spin(stance, angle: float, build: Build = FLAT):
             feet=tuple(f - angle for f in depth.feet),
             turn=tuple(t + angle for t in depth.turn),
             head=depth.head + angle,
+            tilt=depth.tilt,
         ),
     )

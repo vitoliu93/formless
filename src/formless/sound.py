@@ -149,7 +149,7 @@ def cross(points, build: Build = FLAT) -> list[str]:
     return [
         f"{name}穿过{other}"
         for (name, a, b, r), (other, c, d, s) in pairs
-        if span(a, b, c, d) < OVERLAP * (r + s)
+        if span(a, b, c, d) < OVERLAP * (r + s) * build.limb
     ]
 
 

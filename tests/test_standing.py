@@ -104,6 +104,6 @@ def test_a_figure_in_space_with_crossing_limbs_is_refused(monkeypatch):
     from formless.space import TURNED
 
     checked_pose(TURNED["waiting"])
-    monkeypatch.setattr(standing, "cross", lambda points: ["左手穿过左大腿"])
+    monkeypatch.setattr(standing, "cross", lambda *_: ["左手穿过左大腿"])
     with pytest.raises(ValueError, match="左手穿过左大腿"):
         checked_pose(TURNED["waiting"])

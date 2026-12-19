@@ -79,51 +79,55 @@ def to_spine(points, p):
     return min(reach(p, points[a], points[b]) for a, b in itertools.pairwise(names))
 
 
-def check(aim, points, side):
+def check(aim, points, side, build=FLAT):
     """The contract's table, written apart from the solver."""
+    k = build.limb
     hand = getattr(aim, side)
     p, pelvis, head = palm(points, side), points["pelvis"], points["head"]
     h = radians(aim.look + aim.view)
     out = minus(p, head)
     ahead = dot(out, (-sin(h), 0, cos(h)))
-    beside = dot(out, (cos(h), 0, sin(h))) * (1 if side == "right" else -1)
-    skin, part = gap(points, p)
+    nodded, tilt = radians(aim.body.pitch), radians(aim.tilt)
+    nose = (-sin(h) * cos(nodded), sin(nodded), cos(h) * cos(nodded))
+    crown = (sin(h) * sin(nodded), cos(nodded), -cos(h) * sin(nodded))
+    right = (cos(h), 0, sin(h))
+    chin = [-c * cos(tilt) - r * sin(tilt) for c, r in zip(crown, right, strict=True)]
+    ear = [r * cos(tilt) - c * sin(tilt) for c, r in zip(crown, right, strict=True)]
+    beside = dot(out, ear) * (1 if side == "right" else -1)
+    skin, part = gap(points, p, build)
     joint = other(side)
     leg = hand.of or side
     if hand.place == "front":
-        assert p[0] < pelvis[0] and abs(p[1] - pelvis[1]) <= 80
+        assert p[0] < pelvis[0] and abs(p[1] - pelvis[1]) <= 80 * k
     elif hand.place == "behind":
-        assert p[0] > pelvis[0] and abs(p[1] - pelvis[1]) <= 80
+        assert p[0] > pelvis[0] and abs(p[1] - pelvis[1]) <= 80 * k
     elif hand.place == "brow":
-        assert part == "头" and 5 <= skin <= 7 and out[1] > 0 and ahead > 0
+        assert part == "头" and 5 * k <= skin <= 7 * k and out[1] > 0 and ahead > 0
     elif hand.place == "temple":
-        assert part == "头" and 5 <= skin <= 7 and beside > 0
+        assert part == "头" and 5 * k <= skin <= 7 * k and beside > 0
     elif hand.place == "cheek":
-        nodded = radians(aim.body.pitch)
-        face = (-sin(h), 0, cos(h))
-        nose = (face[0] * cos(nodded), sin(nodded), face[2] * cos(nodded))
-        chin = (face[0] * sin(nodded), -cos(nodded), face[2] * sin(nodded))
-        assert 45 <= dot(out, chin) <= 85 and dot(out, nose) > 0 and beside > 0
-        assert dist(p, head) <= 90
+        low = dot(out, chin) / build.head
+        assert 45 <= low <= 85 and dot(out, nose) > 0 and beside > 0
+        assert dist(p, head) <= 90 * build.head
         assert points[f"{side}.elbow"][1] < points[f"{side}.shoulder"][1]
         arm = (points[f"{side}.{k}"] for k in ("elbow", "wrist", "hand"))
         assert bend(*arm) <= WRIST
-        assert cross(points) == []
+        assert cross(points, build) == []
     elif hand.place == "hip":
-        assert part == "躯干" and 4 <= skin <= 8
+        assert part == "躯干" and 4 * k <= skin <= 8 * k
         assert pelvis[1] <= p[1] <= points["waist"][1]
         elbow, wrist = points[f"{side}.elbow"], points[f"{side}.wrist"]
         assert to_spine(points, elbow) > to_spine(points, wrist)
     elif hand.place in ("wrist", "elbow"):
-        assert 22 <= dist(p, points[f"{joint}.{hand.place}"]) <= 30
+        assert 22 * k <= dist(p, points[f"{joint}.{hand.place}"]) <= 30 * k
     elif hand.place == "upper_arm":
         bone = points[f"{joint}.shoulder"], points[f"{joint}.elbow"]
-        assert 20 <= reach(p, *bone) <= 24
+        assert 20 * k <= reach(p, *bone) <= 24 * k
     elif hand.place == "knee":
-        assert 20 <= dist(p, points[f"{leg}.knee"]) <= 32
+        assert 20 * k <= dist(p, points[f"{leg}.knee"]) <= 32 * k
     elif hand.place == "foot":
         bone = points[f"{leg}.ankle"], points[f"{leg}.toe"]
-        assert 14 <= reach(p, *bone) <= 30
+        assert 14 * k <= reach(p, *bone) <= 30 * k
 
 
 def span(points, a, b):
