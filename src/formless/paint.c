@@ -5,17 +5,40 @@
 #include <string.h>
 
 #define PI_F 3.14159265358979323846f
-/* Share of blue light that the green band also sees. It lets yellow and blue mix to green. */
-#define CROSS 0.2f
+#define BANDS 8
 
 /*
- * A colour as three bands, each stored as its fourth root. A mix is a straight
- * line in this space, so it is a power mean of the bands: darker than light,
- * like paint. The same colour always gives the same latent, and red and blue
- * can never leave the range of the two colours.
+ * Paint mixes by wavelength band. A linear RGB colour splits in one way only
+ * into white, one of cyan, magenta and yellow, and two of red, green and blue.
+ * Its reflectance is the same weighted sum of fixed smooth curves, so a grey
+ * is flat. SENSE turns a reflectance back into linear RGB and gives each curve
+ * its own colour again. The numbers were fitted so that yellow and blue mix to
+ * green and red and blue to purple.
+ */
+/* Rows: red, green, blue, cyan, magenta, yellow. White is flat. */
+static const float CURVE[6][BANDS] = {
+    {0.00000003f, 0.25310307f, 0.00000057f, 0.25030430f, 0.51686204f, 0.68425205f, 0.73944310f, 0.91551595f},
+    {0.15203268f, 0.00229642f, 0.31009385f, 0.85380582f, 0.69583236f, 0.05706543f, 0.02521841f, 0.23630594f},
+    {0.77793434f, 0.89978426f, 0.51303123f, 0.07922596f, 0.00003082f, 0.21920569f, 0.00000510f, 0.00352184f},
+    {0.99999455f, 0.74699020f, 0.91360437f, 0.69344925f, 0.75220360f, 0.34269261f, 0.00020334f, 0.09683439f},
+    {0.99058630f, 0.94735992f, 0.46660021f, 0.26550040f, 0.44048825f, 0.83982481f, 0.84386187f, 0.91390805f},
+    {0.17847323f, 0.00000076f, 0.83482121f, 0.55624978f, 0.97829554f, 0.97070158f, 0.99999994f, 0.88844070f},
+};
+static const float SENSE[3][BANDS] = {
+    {-0.02264876f, 0.12193194f, -0.34602704f, -0.20008581f, 0.27794103f, 0.45865309f, 0.50267995f, 0.20756211f},
+    {0.04184553f, -0.44107377f, 0.62288713f, 0.72313206f, 0.33959545f, -0.05392824f, -0.02743044f, -0.20502818f},
+    {0.53516918f, 0.63067528f, 0.12748823f, -0.17365585f, 0.08299986f, -0.16006796f, 0.05983263f, -0.10242767f},
+};
+static const float STRENGTH[8] = {2.57566598f, 0.19962507f, 52.67788295f, 0.18502488f, 3.18101853f, 0.04566459f, 3.44077295f, 1.17945479f};
+#define FLOOR 0.00027584f
+
+/*
+ * Each band is a mean of 1/R weighted by strength. Both fields add linearly, so
+ * a mix or an average is a straight line.
  */
 typedef struct {
-    float q[3];
+    float v[BANDS]; /* strength / reflectance */
+    float s;        /* strength */
 } Latent;
 
 static inline float srgb_to_lin(float s) {
@@ -29,29 +52,46 @@ static inline float lin_to_srgb(float l) {
 }
 
 static Latent rgb_to_latent(float sr, float sg, float sb) {
-    float r = srgb_to_lin(sr), g = srgb_to_lin(sg), b = srgb_to_lin(sb);
-    float band[3] = {r, (1.0f - CROSS) * g + CROSS * b, b};
+    float lin[3] = {srgb_to_lin(sr), srgb_to_lin(sg), srgb_to_lin(sb)};
+    float white = fminf(lin[0], fminf(lin[1], lin[2]));
+    float top = fmaxf(lin[0], fmaxf(lin[1], lin[2]));
+    int low = lin[0] == white ? 0 : lin[1] == white ? 1 : 2;
+    int i = low == 0 ? 1 : 0, j = low == 2 ? 1 : 2;
+    float secondary = fminf(lin[i], lin[j]) - white;
+    float weight[6] = {0};
+    weight[3 + low] = secondary;
+    weight[i] = lin[i] - white - secondary;
+    weight[j] = lin[j] - white - secondary;
+
+    float strength = STRENGTH[0] * white + STRENGTH[7] * (1.0f - top);
+    for (int c = 0; c < 6; c++) strength += STRENGTH[c + 1] * weight[c];
+
     Latent lat;
-    for (int i = 0; i < 3; i++) lat.q[i] = sqrtf(sqrtf(band[i]));
+    lat.s = strength;
+    for (int k = 0; k < BANDS; k++) {
+        float refl = white;
+        for (int c = 0; c < 6; c++) refl += weight[c] * CURVE[c][k];
+        lat.v[k] = strength / (FLOOR + (1.0f - 2.0f * FLOOR) * refl);
+    }
     return lat;
 }
 
 static inline Latent latent_lerp(Latent a, Latent b, float t) {
     Latent out;
-    float s = 1.0f - t;
-    for (int i = 0; i < 3; i++) out.q[i] = s * a.q[i] + t * b.q[i];
+    float u = 1.0f - t;
+    for (int k = 0; k < BANDS; k++) out.v[k] = u * a.v[k] + t * b.v[k];
+    out.s = u * a.s + t * b.s;
     return out;
 }
 
 static inline void latent_to_u8(const Latent *lat, unsigned char out[3]) {
-    float lin[3];
+    float refl[BANDS];
+    for (int k = 0; k < BANDS; k++) refl[k] = lat->s / lat->v[k];
     for (int i = 0; i < 3; i++) {
-        float x = lat->q[i] * lat->q[i];
-        lin[i] = x * x;
-    }
-    lin[1] = (lin[1] - CROSS * lin[2]) / (1.0f - CROSS);
-    for (int i = 0; i < 3; i++) {
-        int v = (int)(lin_to_srgb(lin[i]) * 255.0f + 0.5f);
+        float sum = 0.0f;
+        for (int k = 0; k < BANDS; k++) sum += SENSE[i][k] * refl[k];
+        float lin = (sum - FLOOR) / (1.0f - 2.0f * FLOOR);
+        int v = (int)(lin_to_srgb(lin) * 255.0f + 0.5f);
         if (v < 0) v = 0;
         if (v > 255) v = 255;
         out[i] = (unsigned char)v;
@@ -136,7 +176,8 @@ static void sample_under(const Surface *surf, uint32_t stroke_id, float cx, floa
             if (amt <= 1e-5f) continue;
             float wa = w * amt;
             sum_amt += wa;
-            for (int i = 0; i < 3; i++) acc.q[i] += wa * lat->q[i];
+            for (int k = 0; k < BANDS; k++) acc.v[k] += wa * lat->v[k];
+            acc.s += wa * lat->s;
         }
     }
     if (sum_w <= 1e-6f || sum_amt <= 1e-6f) {
@@ -146,7 +187,8 @@ static void sample_under(const Surface *surf, uint32_t stroke_id, float cx, floa
     }
     *out_frac = sum_amt / sum_w;
     float inv = 1.0f / sum_amt;
-    for (int i = 0; i < 3; i++) out_lat->q[i] = acc.q[i] * inv;
+    for (int k = 0; k < BANDS; k++) out_lat->v[k] = acc.v[k] * inv;
+    out_lat->s = acc.s * inv;
 }
 
 static void draw_dab(Surface *surf, uint32_t stroke_id, float cx, float cy, float base_r,
@@ -228,7 +270,9 @@ static void draw_dab(Surface *surf, uint32_t stroke_id, float cx, float cy, floa
                 surf->stroke_cov[idx] = target_cov;
                 float b_amt = surf->base_amt[idx];
                 float t_mix = target_cov * (1.0f - 0.24f * wet * b_amt);
-                surf->canvas[idx] = latent_lerp(surf->base_lat[idx], *bristle, t_mix);
+                /* Only paint mixes with paint. Bare paper is left to coverage. */
+                float share = t_mix / (t_mix + (1.0f - t_mix) * b_amt);
+                surf->canvas[idx] = latent_lerp(surf->base_lat[idx], *bristle, share);
                 float new_amt = b_amt > target_cov ? b_amt : target_cov;
                 surf->paint_amt[idx] = new_amt;
             }
@@ -365,7 +409,12 @@ int main(void) {
             out[i * 3 + 1] = paper_u8[1];
             out[i * 3 + 2] = paper_u8[2];
         } else {
-            latent_to_u8(&surf.canvas[i], &out[i * 3]);
+            unsigned char ink[3];
+            latent_to_u8(&surf.canvas[i], ink);
+            float amt = fminf(1.0f, surf.paint_amt[i]);
+            for (int c = 0; c < 3; c++)
+                out[i * 3 + c] =
+                    (unsigned char)(paper_u8[c] + (ink[c] - paper_u8[c]) * amt + 0.5f);
         }
     }
     int failed = fwrite(out, 3, npix, stdout) != npix;

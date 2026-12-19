@@ -222,6 +222,6 @@ def backdrop(
     ):
         land(diameter, length, gap, 0.0, 0.8, shade, True, 0.8, 0.03, 0.2)
 
-    glow, value = _sky_tone(light, w / 2, line * 0.5, size, horizon)
-    paper = _hex(_sky_color(light, glow, value))
+    # Where the strokes leave a gap, the paper must not shine.
+    paper = _hex(_sky_color(light, 0.0, 1 - 0.14 * clear))
     return Painting((w, h), tuple(coats), paper=paper, seed=seed)
