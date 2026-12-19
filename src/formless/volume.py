@@ -72,6 +72,13 @@ class Solid:
 
 
 @dataclass(frozen=True)
+class Figure(Solid):
+    """A solid that also keeps its round parts, with those that others hide."""
+
+    parts: tuple
+
+
+@dataclass(frozen=True)
 class Rod:
     """A round rod. `radius` is its thickness in depth, `wide` its drawn width."""
 
@@ -472,9 +479,16 @@ class Canvas:
             return
         # Rows above and below the skirt take its first and last width, for the rims.
         rows = [rows[min(max(i, inside[0]), inside[-1])] for i in range(h)]
-        left, right = (
+        # The waves of the hem make the last rows narrow. The cloth there is as wide
+        # as above, so its surface has no bumps.
+        full = list(rows)
+        low = range(inside[0] + 3 * len(inside) // 4, inside[-1] + 1)
+        widest = max(low, key=lambda i: rows[i][1] - rows[i][0])
+        for i in range(widest + 1, h):
+            full[i] = min(full[i - 1][0], rows[i][0]), max(full[i - 1][1], rows[i][1])
+        left, right, first, last = (
             Pictures.frombytes("F", (1, h), array("f", side).tobytes()).resize((w, h))
-            for side in zip(*rows, strict=True)
+            for side in (*zip(*rows, strict=True), *zip(*full, strict=True))
         )
         high, low = (GROUND - (y0 + i) / S for i in (inside[0], inside[-1]))
         pelvis = points["pelvis"]
@@ -483,10 +497,9 @@ class Canvas:
         long = run * run + rise * rise or 1.0
 
         def formula(i):
-            half = i.max((i.right - i.left) / 2, 1)
-            u = (i.x - i.left) / half - 1
-            side = i.max(i.min(u, 1), -1)
-            beyond = i.max((u * u) ** 0.5 - 1, 0) * half
+            half = i.max((i.last - i.first) / 2, 1)
+            side = i.max(i.min((i.x - i.first) / half - 1, 1), -1)
+            beyond = i.max(i.max(i.left - i.x, i.x - i.right), 0)
             lift = i.max(i.max(i.y - high, low - i.y), 0)
             out = i.max(1 - side * side, 0) ** 0.5
             size = (side * side + out * out + 0.16**2) ** 0.5
@@ -498,7 +511,14 @@ class Canvas:
             return gap <= 0, z, middle, side / size, 0.16 / size, out / size, gap
 
         hit, *surface, gap = calc(
-            formula, x=self.x, y=self.y, left=left, right=right, old=self.layers[0]
+            formula,
+            x=self.x,
+            y=self.y,
+            left=left,
+            right=right,
+            first=first,
+            last=last,
+            old=self.layers[0],
         )
         self.put((0, 0), "skirt", chosen(hit), *surface)
         self.skirt_rim = gap, *surface[1:]
@@ -750,4 +770,5 @@ def solid(s: Stance, build: Build = FLAT, yaw: float = 0) -> Solid:
         if item.part == "head":
             canvas.part_hair(s)
     canvas.fill_rims(inside, [*under, *over])
-    return Solid(mask.size, mask, *canvas.picture(inside, mask.size))
+    parts = tuple(item for item in (*under, *over) if item.part != "pelvis")
+    return Figure(mask.size, mask, *canvas.picture(inside, mask.size), parts)

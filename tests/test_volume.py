@@ -1,4 +1,4 @@
-import sys
+from collections import Counter
 from dataclasses import fields
 from itertools import combinations, pairwise
 from math import dist, hypot, isfinite
@@ -6,10 +6,9 @@ from math import dist, hypot, isfinite
 import pytest
 from PIL import Image, ImageChops, ImageDraw
 
-from formless import figure as drawing
 from formless import volume
 from formless.builds import BUILDS
-from formless.figure import figure
+from formless.figure import figure, lines
 from formless.lens import shot
 from formless.mannequin import FLAT, solve
 from formless.poses import POSES
@@ -21,107 +20,26 @@ from formless.triptych import posed
 
 YAWS = (0, 90, 180, 270)
 SIDES = ("left", "right")
-NEAREST = Image.Resampling.NEAREST
-LIMB_OF = ("upper_arm", "forearm", "hand"), ("thigh", "shin", "foot")
-
-
-def locals_of_figure(run, *args):
-    """Call `run` and keep the variables of the `figure` in it.
-
-    So no test repeats the rules of the drawing.
-    """
-    kept = {}
-
-    def watch(*_):
-        kept.update(sys._getframe(1).f_locals)
-
-    monitor, code = sys.monitoring, drawing.figure.__code__
-    event = monitor.events.PY_RETURN
-    tool = next(i for i in range(6) if monitor.get_tool(i) is None)
-    monitor.use_tool_id(tool, "order")
-    monitor.register_callback(tool, event, watch)
-    monitor.set_local_events(tool, code, event)
-    try:
-        kept["result"] = run(*args)
-    finally:
-        monitor.set_local_events(tool, code, 0)
-        monitor.register_callback(tool, event, None)
-        monitor.free_tool_id(tool)
-    return kept
-
-
-def visible(kept):
-    """(name, whole area, area that shows) of every part of the drawing."""
-    cover, sort = kept["cover"], kept["sort"]
-    sides = ("right", "left") if kept["flip"] else ("left", "right")
-    names = {}
-    for side, arm, leg in zip(
-        sides,
-        (kept["far"], kept["near"]),
-        (kept["left_leg"], kept["right_leg"]),
-        strict=True,
-    ):
-        for shapes, limbs in zip((arm, leg), LIMB_OF, strict=True):
-            for shape, limb in zip(shapes, limbs, strict=True):
-                names[id(shape)] = f"{side}.{limb}"
-    names |= {id(kept[k]): "trunk" for k in ("torso", "neck", "skirt")}
-    names |= {id(q): "head" for q in (kept["profile"], *kept["hair"])}
-    found = []
-    groups = [parts for _, parts, _ in kept["groups"]]
-    tail = kept["tail"]
-    for g, parts in enumerate(groups):
-        for part in parts:
-            area = cover([part])
-            if sort:
-                key = id(tail) if any(part is q for q in tail) else id(part)
-                hidden = kept["hides"][key]
-            else:
-                above = [q for later in groups[g + 1 :] for q in later]
-                if names[id(part)] == "trunk":
-                    above = [q for q in above if id(q) not in kept["ducked"]]
-                above = kept["nearer"].get(id(part), above)
-                above = [*above, *kept["ducked"].get(id(part), [])]
-                if id(part) in kept["doubled"]:
-                    above.append(kept["doubled"][id(part)])
-                hidden = cover(above)
-            found.append((names[id(part)], area, ImageChops.subtract(area, hidden)))
-    if kept["flip"]:
-        way = Image.Transpose.FLIP_LEFT_RIGHT
-        found = [(n, a.transpose(way), b.transpose(way)) for n, a, b in found]
-    return found
-
-
-def union(areas):
-    out = Image.new("L", drawing.SIZE, 0)
-    for area in filter(None, areas):
-        out = ImageChops.lighter(out, area)
-    return out
-
-
-def count(area):
-    return area.histogram()[255]
+UNITS = {"head": "head", "face": "head", "hair": "head"}
+UNITS |= {"torso": "trunk", "pelvis": "trunk", "skirt": "trunk"}
 
 
 def unit_of(name):
     """An arm or a leg is one unit: its own parts join and do not overlap."""
-    side, _, limb = name.partition(".")
-    if not limb:
-        return {"torso": "trunk", "pelvis": "trunk", "skirt": "trunk"}.get(
-            name, "head" if name in ("hair", "tail") else name
-        )
-    return f"{side}.{'arm' if limb in LIMB_OF[0] else 'leg'}"
+    first, _, rest = name.partition(".")
+    if first in SIDES:
+        return f"{first}.{'arm' if rest in ('upper_arm', 'forearm', 'hand') else 'leg'}"
+    return f"{rest}.{'leg' if first == 'shoe' else first}" if rest else UNITS[first]
 
 
-def bodies(stance, build, yaw):
-    """The area of every solid of `volume`, by unit, before any covers another."""
-    breeze = shot(stance, 180, build).breeze
-    s = shot(stance, yaw, build)
-    under, skirt, over = volume.solids(solve(s, build), s, build, breeze)
-    size = drawing.SIZE
-    canvas = volume.Canvas((0, 0, 2 * size[0], 2 * size[1]))
+def areas_of(body, s, build, breeze):
+    """The whole area of every unit of a volume, also where another unit hides it."""
+    size = body.size
+    canvas = volume.Canvas((0, 0, *size))
     found = {"trunk": Image.new("L", size, 0)}
-    ImageDraw.Draw(found["trunk"]).polygon([(x, GROUND - y) for x, y in skirt], 255)
-    for item in (*under, *over):
+    skirt = volume.skirt_outline(solve(s, build), s, build, breeze)
+    ImageDraw.Draw(found["trunk"]).polygon([spot(q) for q in skirt], 255)
+    for item in body.parts:
         surface = (
             volume.rod_surface if isinstance(item, volume.Rod) else volume.egg_surface
         )
@@ -129,55 +47,119 @@ def bodies(stance, build, yaw):
         if window is None:
             continue
         hit = surface(item, canvas.x.crop(window), canvas.y.crop(window))[0]
-        page = Image.new("L", canvas.size, 0)
+        page = Image.new("L", size, 0)
         page.paste(volume.chosen(hit), window[:2])
-        unit = unit_of(item.part)
-        found[unit] = union([found.get(unit), page.resize(size, NEAREST)])
+        unit = "head" if item.part == "tail" else unit_of(item.part)
+        found[unit] = ImageChops.lighter(found.get(unit, page), page)
     return found
 
 
-def agreement(stance, build, yaw):
-    """Overlap pixels, those on which both agree, and the disputes between units.
+def number_is(*names):
+    return [255 * (v in {volume.PARTS[n] for n in names}) for v in range(256)]
 
-    A pixel counts when the part that the drawing shows there is also one of the
-    solids there, over or under a solid of another unit. The last two numbers count
-    every overlap of the drawing, also where the two outlines differ.
+
+MARGIN = 8
+"""The outlines of the drawing and of the solids differ by about this much."""
+COARSE = 4
+"""Pixels of the picture in one step of the maps on which overlaps are counted."""
+
+
+CLEAR = 0.7
+"""An overlap has an answer when this share of the outlines in it agrees."""
+
+
+def pieces(area):
+    """The connected pieces of a mask."""
+    rest = area.copy()
+    while box := rest.getbbox():
+        x = rest.crop((box[0], box[1], box[2], box[1] + 1)).getbbox()[0]
+        before = rest.copy()
+        ImageDraw.floodfill(rest, (box[0] + x, box[1]), 0)
+        yield ImageChops.subtract(before, rest)
+
+
+def upper_places(found, whole):
+    """(unit, place): just inside of a visible outline its own unit is on top.
+
+    A line of `figure.lines` is cut where another part hides it.
     """
-    kept = locals_of_figure(volume.solid, stance, build, yaw)
-    parts = visible(kept)
-    units = sorted({unit_of(name) for name, *_ in parts})
-    whole = {u: union(a for n, a, _ in parts if unit_of(n) == u) for u in units}
-    shows = {u: union(b for n, _, b in parts if unit_of(n) == u) for u in units}
-    part = kept["result"].part.resize(drawing.SIZE, NEAREST)
-    body = bodies(stance, build, yaw)
-    mine = {
-        u: part.point(
-            [
-                255
-                if i in {k for n, k in volume.PARTS.items() if unit_of(n) == u}
-                else 0
-                for i in range(256)
+    wide, high = next(iter(whole.values())).size
+    maps = {unit: area.load() for unit, area in whole.items()}
+
+    def units_at(x, y, own):
+        at = round(2 * x / COARSE), round(2 * y / COARSE)
+        if 0 <= at[0] < wide and 0 <= at[1] < high:
+            return at, [u for u in own if maps[u][at]]
+        return at, []
+
+    for line in found:
+        if line.kind != "contour":
+            continue
+        own = ["left.arm", "right.arm"] if line.part == "hand" else [unit_of(line.part)]
+        for (x0, y0), (x, y), (x1, y1) in zip(
+            line.points[1:-3], line.points[2:-2], line.points[3:-1], strict=True
+        ):
+            run = hypot(x1 - x0, y1 - y0) or 1
+            dx, dy = (y0 - y1) / run, (x1 - x0) / run
+            # The inside is the side on which the unit goes on.
+            deep = [
+                sum(
+                    bool(units_at(x + side * k * dx, y + side * k * dy, own)[1])
+                    for k in range(4, 33, 4)
+                )
+                for side in (1, -1)
             ]
-        )
-        for u in units
+            if abs(deep[0] - deep[1]) < 3:
+                continue
+            step = MARGIN if deep[0] > deep[1] else -MARGIN
+            at, here = units_at(x + step * dx, y + step * dy, own)
+            if len(here) == 1:
+                yield here[0], at
+
+
+def agreement(stance, build, yaw):
+    """Overlap pixels, those with the same part on top, and the disputes.
+
+    The visible outlines vote on which unit is on top in each piece of an overlap.
+    The last number is the overlap without a clear vote. It does not count.
+    """
+    seen = shot(stance, yaw, build)
+    body = volume.solid(stance, build, yaw)
+    small = body.size[0] // COARSE, body.size[1] // COARSE
+    nearest = Image.Resampling.NEAREST
+    areas = areas_of(body, seen, build, shot(stance, 180, build).breeze)
+    whole = {u: a.resize(small, nearest) for u, a in areas.items()}
+    part = body.part.resize(small, nearest)
+    shown = {
+        u: part.point(number_is(*(n for n in volume.PARTS if unit_of(n) == u)))
+        for u in whole
     }
-    total = agreed = wide_total = wide_agreed = 0
+    places = list(upper_places(lines(front(seen, build), seen, build=build), whole))
+    total = agreed = open_ = 0
     disputes = {}
-    for a in units:
-        rest = union(whole[b] for b in units if b != a)
-        others = union(shows[b] for b in units if b != a)
-        only = ImageChops.subtract(ImageChops.darker(shows[a], rest), others)
-        wide_total += count(only)
-        wide_agreed += count(ImageChops.darker(only, mine[a]))
-        beside = union(body[b] for b in units if b != a)
-        only = ImageChops.darker(only, ImageChops.darker(body[a], beside))
-        total += count(only)
-        agreed += count(ImageChops.darker(only, mine[a]))
-        for b in units:
-            wrong = count(ImageChops.darker(only, mine[b])) if b != a else 0
-            if wrong:
-                disputes[a, b] = wrong
-    return total, agreed, disputes, wide_total, wide_agreed
+    for a, b in combinations(whole, 2):
+        for piece in pieces(ImageChops.darker(whole[a], whole[b])):
+            area = {u: count(ImageChops.darker(piece, shown[u])) for u in (a, b)}
+            if sum(area.values()) < 12:
+                continue
+            votes = [u for u, at in places if u in (a, b) and piece.getpixel(at)]
+            if len(votes) < 3:
+                open_ += sum(area.values())
+                continue
+            [(upper, most)] = Counter(votes).most_common(1)
+            if most < CLEAR * len(votes):
+                open_ += sum(area.values())
+                continue
+            total += sum(area.values())
+            agreed += area[upper]
+            other = b if upper == a else a
+            if area[other]:
+                disputes[upper, other] = disputes.get((upper, other), 0) + area[other]
+    return total, agreed, disputes, open_
+
+
+def count(area):
+    return area.histogram()[255]
 
 
 def spot(point):
@@ -217,7 +199,13 @@ def test_mask_is_the_silhouette_of_the_drawing(name, yaw, build):
 @pytest.mark.parametrize(("name", "yaw"), [("wind", 0), ("late", 180), ("laces", 0)])
 def test_every_pixel_of_the_figure_has_a_part_a_depth_and_a_unit_normal(name, yaw):
     body = volume.solid(posed(name), yaw=yaw)
-    assert [f.name for f in fields(body)] == ["size", "mask", "depth", "normal", "part"]
+    assert [f.name for f in fields(volume.Solid)] == [
+        "size",
+        "mask",
+        "depth",
+        "normal",
+        "part",
+    ]
     modes = [im.mode for im in (body.mask, body.depth, body.normal, body.part)]
     assert modes == ["L", "F", "RGB", "L"]
     inside = body.mask.tobytes()
@@ -231,6 +219,18 @@ def test_every_pixel_of_the_figure_has_a_part_a_depth_and_a_unit_normal(name, ya
             assert abs(body.depth.getpixel(at)) < 1000
             assert hypot(*normal_at(body, at)) == pytest.approx(1, abs=0.02)
             assert normal_at(body, at)[2] > -0.01
+
+
+@pytest.mark.parametrize("name", [*INTENTS, *POSES])
+def test_the_mask_has_no_pixel_without_a_value(name):
+    for yaw in YAWS:
+        body = volume.solid(posed(name), yaw=yaw)
+        inside = body.mask.point(lambda v: 255 if v else 0)
+        for image in (body.part, body.normal.getchannel("B")):
+            filled = image.point(lambda v: 255 if v else 0)
+            assert ImageChops.difference(filled, inside).getbbox() is None
+        low, high = body.depth.getextrema()
+        assert -1000 < low < high < 1000
 
 
 @pytest.mark.parametrize("build", BUILDS)
@@ -336,36 +336,45 @@ def test_the_tail_is_behind_the_body_in_front_and_before_it_at_the_back(name):
 
 @pytest.mark.parametrize("name", ["arms_out", "akimbo", "wave"])
 def test_locks_beside_the_body_have_the_number_of_the_hair(name):
-    kept = locals_of_figure(volume.solid, posed(name), FLAT, 0)
-    drawn = [part for _, parts, _ in kept["groups"] for part in parts]
-    locks = union(
-        shows
-        for part, (_, _, shows) in zip(drawn, visible(kept), strict=True)
-        if any(part is lock for lock in kept["tail"])
-    )
-    part = kept["result"].part.resize(drawing.SIZE, NEAREST)
-    locks = ImageChops.darker(locks, part.point(lambda v: 255 if v else 0))
-    hair = part.point([255 * (v == volume.PARTS["hair"]) for v in range(256)])
-    assert count(locks) > 4000
-    assert count(ImageChops.darker(locks, hair)) / count(locks) > 0.8
+    s = posed(name)
+    part = volume.solid(s).part
+    strands = [
+        at
+        for line in lines(front(s), s)
+        if (line.part, line.kind) == ("hair", "strand")
+        for at in ((round(2 * x), round(2 * y)) for x, y in line.points)
+        if part.getpixel(at)
+    ]
+    assert len(strands) > 300
+    share = sum(part.getpixel(at) == volume.PARTS["hair"] for at in strands)
+    assert share / len(strands) > 0.75
+
+
+def least_for(name):
+    """In the crouch a thigh comes out from under the skirt. That overlap has two
+    answers, and an outline does not tell where one ends."""
+    return 0.9 if name == "laces" else 0.95
 
 
 @pytest.mark.parametrize("name", [*INTENTS, *POSES])
 def test_order_of_the_parts_is_the_order_in_the_drawing(name):
     s = posed(name)
     results = [agreement(s, FLAT, yaw) for yaw in YAWS]
-    total, agreed = (sum(r[i] for r in results) for i in (0, 1))
-    assert total > 40000
-    assert agreed / total >= 0.95, [r[2] for r in results]
+    total, agreed, open_ = (sum(r[i] for r in results) for i in (0, 1, 3))
+    assert total > 10000
+    assert open_ < total
+    assert agreed / total >= least_for(name), [r[2] for r in results]
 
 
 @pytest.mark.parametrize("build", [b for b in BUILDS if b != "standard"])
-@pytest.mark.parametrize("name", ["wind", "late", "akimbo"])
+@pytest.mark.parametrize("name", ["wind", "late", "akimbo", "laces"])
 def test_order_holds_for_other_builds(name, build):
     s = posed(name, BUILDS[build])
     results = [agreement(s, BUILDS[build], yaw) for yaw in YAWS]
-    total, agreed = (sum(r[i] for r in results) for i in (0, 1))
-    assert agreed / total >= 0.95, [r[2] for r in results]
+    total, agreed, open_ = (sum(r[i] for r in results) for i in (0, 1, 3))
+    assert total > 10000
+    assert open_ < total
+    assert agreed / total >= least_for(name), [r[2] for r in results]
 
 
 @pytest.mark.parametrize(("name", "yaw"), [("wind", 0), ("akimbo", 0), ("hope", 180)])
@@ -394,6 +403,23 @@ def test_hair_and_skirt_have_their_own_numbers_and_follow_head_and_pelvis(name, 
     for at in level[::10]:
         if abs(at[0] - middle) > 0.2 * (max(xs) - min(xs)):
             assert normal_at(body, at)[0] * (at[0] - middle) > 0
+
+
+@pytest.mark.parametrize("name", ["wind", "looking"])
+def test_the_skirt_has_no_bump_where_the_hem_has_waves(name):
+    body = volume.solid(posed(name))
+    skirt = body.part.point(number_is("skirt"))
+    x0, y0, x1, y1 = skirt.getbbox()
+    side, low = (x1 - x0) // 5, (y1 - y0) // 5
+    steps = [
+        abs(body.depth.getpixel((x, y)) - body.depth.getpixel((x, y - 8)))
+        for x in range(x0 + side, x1 - side, 3)
+        for y in range(y1 - low, y1, 2)
+        if skirt.getpixel((x, y)) and skirt.getpixel((x, y - 8))
+    ]
+    assert len(steps) > 1000
+    limit = {"wind": 0.1, "looking": 0.015}[name]
+    assert sum(step > 6 for step in steps) < limit * len(steps)
 
 
 def test_a_new_camera_turns_the_volume_and_leaves_the_joints():
