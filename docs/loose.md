@@ -23,9 +23,9 @@ class Line:
 
 ## 写意
 
-`loose.loose(lines, p, s, seed=42) -> Recording`，在新模块 `loose.py`。它只读 `Line`、`Pose`、`Stance`。`Recording` 的画幅是 2000×2920，与原始速写相同。
+`loose.loose(lines, p, s, seed=42, build=FLAT) -> Recording`，在新模块 `loose.py`。它只读 `Line`、`Pose`、`Stance`。`Recording` 的画幅是 2000×2920，与原始速写相同。
 
-`loose.plan(lines, p, s, seed=42)` 返回同一批笔，每笔带出处：`tuple[tuple[str, str, Stroke], ...]`，三项是 `part`、`kind`、笔。`loose` 的笔就是 `plan` 的笔，顺序相同。数各类线的笔数用它。
+`loose.plan(lines, p, s, seed=42, build=FLAT)` 返回同一批笔，每笔带出处：`tuple[tuple[str, str, Stroke], ...]`，三项是 `part`、`kind`、笔。`loose` 的笔就是 `plan` 的笔，顺序相同。数各类线的笔数用它。
 
 - 不许：读取或内置任何手稿坐标。`late.py`、`late_free.py` 的坐标不许导入，也不许抄进来。
 - 不许：按姿态名、动作名写分支。规则只看线的部位、种类、几何和人形的关节。
