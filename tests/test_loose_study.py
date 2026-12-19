@@ -31,7 +31,7 @@ def stroke(points):
 
 
 def loosely(p, s, build=FLAT):
-    return loose(lines(p, s, build=build), p, s)
+    return loose(lines(p, s, build=build), p, s, build=build)
 
 
 def quick(recording):
@@ -155,6 +155,45 @@ def test_the_name_of_a_file_has_the_build_and_the_yaw(run, drawn, tmp_path):
     assert drawn == [(checked_pose(s, child), s)]
     run("late", "--build", "standard", "--yaw", 0)
     assert "late-yaw0-pair.png" in files(tmp_path)
+
+
+@pytest.mark.parametrize("size", ["standard", "tall", "child"])
+@pytest.mark.parametrize(
+    ("argv", "drawings", "plans"),
+    [
+        (["laces"], 1, 1),
+        (["--board", "laces", "wind"], 2, 0),
+        (["--blind", "laces", "wind"], 2, 0),
+        (["wind", "--nudge", "left_elbow=-20"], 2, 0),
+    ],
+)
+def test_every_loose_drawing_and_count_gets_the_build(
+    run, monkeypatch, size, argv, drawings, plans
+):
+    seen = {"loose": [], "plan": []}
+    for name, plain in (("loose", loose), ("plan", plan)):
+
+        def spy(*args, name=name, plain=plain, **options):
+            seen[name].append(options.get("build"))
+            return plain(*args, **options)
+
+        monkeypatch.setattr(loose_study, name, spy)
+    run(*argv, "--build", size)
+    build = BUILDS[size]
+    assert seen == {"loose": [build] * drawings, "plan": [build] * plans}
+
+
+def test_the_loose_drawing_is_made_for_the_build(run, tmp_path):
+    run("laces", "--build", "tall")
+    tall = BUILDS["tall"]
+    s = posed("laces", tall)
+    p = checked_pose(s, tall)
+    marks = lines(p, s, build=tall)
+    saved = []
+    for build in (tall, FLAT):
+        loose(marks, p, s, build=build).save(tmp_path / "wanted.json")
+        saved.append((tmp_path / "wanted.json").read_bytes())
+    assert (tmp_path / "laces-tall-loose.json").read_bytes() == saved[0] != saved[1]
 
 
 def test_the_files_go_to_the_output_folder(run, monkeypatch, tmp_path):
