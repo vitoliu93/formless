@@ -70,6 +70,7 @@ def steady(stance: Stance, least: float = 15.0, build: Build = FLAT) -> Stance
 - 必须：结果通过 `audit` 和 `cross`，都返回空列表。
 - 必须：每个 `place` 满足上表。
 - 必须：手臂的肘、腕、手末端都不低于地面。
+- 必须：上臂不穿过躯干。上臂轴线上离肩超过三分之一臂长的部分，不进入躯干表面（`sound.gap` 不小于 0）。`audit` 查这一条，所以 `stand`、`steady`、`checked_pose` 和动作的逐帧检查都查。
 - 必须：`body` 带 `depth` 时抛 `ValueError`。
 - 必须：头与肩的朝向相差超过 90°（`look + view + twist − 90` 的绝对值大于 90）时抛 `ValueError`。
 - 必须：`knee`、`foot` 以外的位置带了 `of` 时抛 `ValueError`。
@@ -163,7 +164,7 @@ def shot(stance: Stance, yaw: float, build: Build = FLAT, *, about: tuple[float,
 
 `shot` 返回从绕人水平转了 `yaw` 度的相机看到的同一个人。`yaw` 为正时相机向画面右侧移动。人只摆一次：先 `stand`，再 `shot`。
 
-- `about` 是转轴在地面上的位置 `(x, z)`。缺省时取这个人自己的中心。一段动作的所有帧必须传同一个 `about`，这样踩在地上的脚转过去之后仍然不动。
+- `about` 是转轴在地面上的位置 `(x, z)`。缺省时取这个人自己的中心，结果与把这个中心显式传入完全相同，深度也相同。一段动作的所有帧必须传同一个 `about`，这样踩在地上的脚转过去之后仍然不动。
 - 必须：`shot(s, 0)` 的关节与 `s` 相同。
 - 必须：`shot` 是刚体转动。任意两个关节的距离在转动前后相同（±0.01），高度不变。
 - 必须：`yaw` 取 −180 到 180 的任意值都能出图：骨架图、剪影、铅笔稿。背面看得到后脑和头发，看不到脸；手臂、腿和躯干的前后遮挡按转动后的深度决定。
