@@ -1,6 +1,6 @@
 """One set of outlines feeds both the silhouette and the pencil strokes."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from itertools import combinations, pairwise, product
 from math import atan2, cos, degrees, hypot, inf, pi, radians, sin, sqrt
 from random import Random
@@ -19,6 +19,16 @@ SIZE = (1000, 1460)
 SPINE = ("head", "neck", "waist")
 # The least turn from a front view at which each outline is a full side view.
 CHEST, HIPS, HEAD, FOOT = 25, 40, 40, 40
+
+
+@dataclass(frozen=True)
+class Line:
+    """One continuous visible piece of a line, in the coordinates of the pose."""
+
+    part: str
+    kind: str
+    points: tuple[tuple[float, float], ...]
+    weight: float
 
 
 def gust(s: Stance) -> float:
@@ -229,6 +239,22 @@ def figure(
     other view sorts the parts by their depth, one overlap at a time. `sort` chooses
     for the caller: all frames of a movement need the same way.
     """
+    return drawn(p, s, seed, build, sort)[:2]
+
+
+def lines(
+    p: Pose,
+    s: Stance,
+    seed: int = 42,
+    build: Build = FLAT,
+    sort: bool | None = None,
+) -> tuple[Line, ...]:
+    """The visible lines that `figure` draws, each with its part and its kind."""
+    return drawn(p, s, seed, build, sort)[2]
+
+
+def drawn(p, s, seed, build, sort):
+    """The silhouette, the strokes and the labelled lines of one figure."""
     rng = Random(seed)
     # Sizes of this build as shares of the standard one.
     head_by, thick = build.head, build.limb
@@ -1085,8 +1111,11 @@ def figure(
         return any(m.getpixel((x, y)) for m in covers)
 
     strokes = []
+    found = []
 
-    def emit(run, weight):
+    def emit(run, weight, label):
+        if len(run) >= 4:
+            found.append(Line(*label, tuple((x, y) for x, y, _ in run), weight))
         i = 0
         while len(run) - i >= 4:
             n = rng.randint(26, 54)
@@ -1141,7 +1170,7 @@ def figure(
     # The light stays at the same side of the picture when the figure is mirrored.
     light = -0.6 if flip else 0.6
 
-    def trace(pts, closed, covers, weight, clip=None, joins=False, joint=None):
+    def trace(pts, closed, covers, weight, label, clip=None, joins=False, joint=None):
         # From behind, a short piece of the jaw under the hair reads as a dash too.
         least = 11 if behind_head and pts is profile else 7
         pts = resample(pts, 5.0, closed)
@@ -1202,12 +1231,12 @@ def figure(
                 runs_on = joint and (ends[i % m] or ends[i - len(run) - 1])
                 # A short piece of a covered outline reads as a stray dash.
                 if runs_on or not (sort and closed and len(run) < least):
-                    emit(run, weight)
+                    emit(run, weight, label)
                 run = []
 
     skirt_pixels = cover([skirt])
 
-    def hatch(parts, occlusion, spacing, pressure, slope):
+    def hatch(parts, occlusion, spacing, pressure, slope, part):
         slope = -slope if flip else slope
         field = cover(parts)
         points = [q for part in parts for q in part]
@@ -1220,6 +1249,7 @@ def figure(
                 False,
                 (occlusion,),
                 pressure,
+                (part, "hatch"),
                 field,
             )
 
@@ -1243,6 +1273,20 @@ def figure(
         inside = resized(cover([torso, neck]), -3)
         shoulder_mask = ImageChops.darker(ImageChops.darker(joint, inside), cap)
         shoulder_mask = ImageChops.subtract(shoulder_mask, beside_hair)
+    part_of = {
+        id(torso): "torso",
+        id(neck): "torso",
+        id(skirt): "skirt",
+        id(profile): "face",
+        id(hair[0]): "head",
+        **{id(lock): "hair" for lock in hair[1:]},
+    }
+    for side, outlines, shapes in (("left", far, left_leg), ("right", near, right_leg)):
+        names = f"arm.{side}", f"arm.{side}", "hand"
+        part_of |= {id(o): n for o, n in zip(outlines, names, strict=True)}
+        names = f"leg.{side}", f"leg.{side}", f"shoe.{side}"
+        part_of |= {id(o): n for o, n in zip(shapes, names, strict=True)}
+    strand, hand_line = ("hair", "strand"), ("hand", "inner")
     for g, (weight, parts, lines) in enumerate(groups):
         if veil:
             rest = cover([q for _, ps, _ in groups[g + 1 : -1] for q in ps])
@@ -1284,6 +1328,7 @@ def figure(
                 True,
                 covers,
                 weight,
+                (part_of[id(part)], "contour"),
                 joins=id(part) in nearer and not sort,
                 joint=joints_of.get(id(part)) if sort else None,
             )
@@ -1303,7 +1348,9 @@ def figure(
                     False,
                 )
                 if not deep or shown([seam], covers, cover([part])):
-                    trace(seam, False, covers, weight, cover([part]))
+                    trace(
+                        seam, False, covers, weight, ("sleeve", "inner"), cover([part])
+                    )
         if sort:
             above_it = hides_lines[id(tail if parts is tail else parts[-1])]
         if lines is locks or lines is cap_locks:
@@ -1333,15 +1380,17 @@ def figure(
                             False,
                             (above_it,),
                             press * (0.8 if deeper else 1),
+                            strand,
                             field,
                         )
                     for arc in others:
                         press = deeper * deeper * rng.uniform(0.28, 0.48)
-                        trace(arc, False, (above_it,), press, field)
+                        trace(arc, False, (above_it,), press, strand, field)
         if lines is locks or lines is tail_locks:
             field = cover(hair)
-            for strand in strands:
-                trace(strand, False, (above_it,), rng.uniform(0.26, 0.46), field)
+            for path in strands:
+                press = rng.uniform(0.26, 0.46)
+                trace(path, False, (above_it,), press, strand, field)
         if lines is pleats:
             chest = hides_lines[id(torso)] if sort else above_it
             # From behind, the neckline is nearly straight.
@@ -1355,17 +1404,19 @@ def figure(
                 ],
                 False,
             )
-            trace(collar, False, (chest,), 0.7, joint)
-            hatch([skirt], above_it, 7, 0.27, -1.85)
+            trace(collar, False, (chest,), 0.7, ("torso", "inner"), joint)
+            hatch([skirt], above_it, 7, 0.27, -1.85, "skirt")
             belt = [
                 add(w, (k * hip_by, uh), (8 - 0.002 * k * k, v))
                 for k in range(-58, 59, 4)
             ]
             for dy in (0, 9):
-                trace([(x, y + dy) for x, y in belt], False, (chest,), 0.58, joint)
+                edge_of_belt = [(x, y + dy) for x, y in belt]
+                trace(edge_of_belt, False, (chest,), 0.58, ("torso", "inner"), joint)
         for side, leg_parts in [(p.left, left_leg), (p.right, right_leg)]:
             if parts is leg_parts:
-                hatch([parts[-1]], above_it, 4, 0.54, -0.8)
+                shoe_name = part_of[id(parts[-1])]
+                hatch([parts[-1]], above_it, 4, 0.54, -0.8, shoe_name)
                 a = side.ankle
                 strap = 18 - 7 * max(0.0, 1 - abs(ahead_by(side)) / sin(radians(FOOT)))
                 strap *= thick
@@ -1378,6 +1429,7 @@ def figure(
                     False,
                     (above_it,),
                     0.68,
+                    (shoe_name, "inner"),
                 )
         if deep and lines in (far_seams, near_seams) and not shown(lines, (above_it,)):
             continue
@@ -1387,6 +1439,11 @@ def figure(
                 False,
                 (above_it,),
                 weight * 0.62,
+                ("skirt", "fold")
+                if lines is pleats
+                else hand_line
+                if lines in (far_seams, near_seams)
+                else strand,
                 skirt_pixels if lines is pleats else None,
             )
 
@@ -1398,4 +1455,14 @@ def figure(
             )
             for stroke in strokes
         ]
-    return mask, Recording(mask.size, tuple(strokes), 16, seed)
+        # The mirror image exchanged the sides. Give every name its side back.
+        other = {"left": "right", "right": "left"}
+        found = [
+            replace(
+                line,
+                part=".".join(other.get(word, word) for word in line.part.split(".")),
+                points=tuple((mask.width / S - x, y) for x, y in line.points),
+            )
+            for line in found
+        ]
+    return mask, Recording(mask.size, tuple(strokes), 16, seed), tuple(found)

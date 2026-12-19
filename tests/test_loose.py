@@ -1,0 +1,604 @@
+import ast
+import re
+from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, replace
+from functools import cache
+from inspect import getsource, signature
+from itertools import pairwise
+from math import atan2, cos, degrees, dist, radians
+from statistics import median
+
+import pytest
+
+from formless import loose as module
+from formless.builds import BUILDS
+from formless.figure import Line, figure, lines
+from formless.intent import stand
+from formless.lens import shot
+from formless.loose import Body, loose, plan
+from formless.mannequin import FLAT
+from formless.mypaint import render
+from formless.poses import POSES
+from formless.replay import Recording
+from formless.space import INTENTS
+from formless.stances import build
+from formless.stroke import Stroke
+
+POSED = INTENTS | POSES
+YAWS = range(0, 360, 45)
+LIMBS = [f"{limb}.{side}" for limb in ("arm", "leg") for side in ("left", "right")]
+ORDER = (
+    ("face", "head", "torso"),
+    ("sleeve", "arm", "hand", "leg"),
+    ("hair", "skirt"),
+    ("shoe", "ground"),
+)
+BROKEN = {
+    ("laces", "tall", 225, "arm.right", 0),
+    ("laces", "broad", 45, "arm.right", 1),
+    ("laces", "broad", 225, "arm.right", 1),
+}
+"""Other parts cut these segments into pieces, each shorter than half of the segment."""
+
+
+def size(path):
+    return sum(dist(a, b) for a, b in pairwise(path))
+
+
+def even(path, step=6.0):
+    out, left = [path[0]], step
+    for a, b in pairwise(path):
+        way, run = dist(a, b), 0.0
+        while way - run >= left:
+            run += left
+            t = run / way
+            out.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
+            left = step
+        left -= way - run
+    return [*out, path[-1]]
+
+
+def near(q, path):
+    return min(dist(q, r) for r in path)
+
+
+def heading(a, b):
+    return degrees(atan2(b[1] - a[1], b[0] - a[0]))
+
+
+def between(a, b):
+    """Degrees between two headings."""
+    return abs((a - b + 180) % 360 - 180)
+
+
+def turns(path, reach=8):
+    out = [0.0] * len(path)
+    for i in range(reach, len(path) - reach):
+        one = heading(path[i - reach], path[i])
+        out[i] = between(one, heading(path[i], path[i + reach]))
+    return out
+
+
+def beside(q, a, b):
+    """Where q lies along the bone from a to b, and how far from it."""
+    u, v = (b[0] - a[0], b[1] - a[1]), (q[0] - a[0], q[1] - a[1])
+    t = (u[0] * v[0] + u[1] * v[1]) / (u[0] ** 2 + u[1] ** 2 or 1)
+    t = min(0.999, max(0.0, t))
+    return t, dist(q, (a[0] + t * u[0], a[1] + t * u[1]))
+
+
+def bones(p, part):
+    limb, side = part.split(".")
+    names = {"arm": ("shoulder", "elbow", "wrist"), "leg": ("hip", "knee", "ankle")}[
+        limb
+    ]
+    joints = [tuple(2 * n for n in getattr(p.side(side), k)) for k in names]
+    return list(pairwise(joints))
+
+
+@cache
+def posed(name, body="standard", yaw=0):
+    kind = BUILDS[body]
+    s = shot(stand(POSED[name], build=kind), yaw, kind)
+    p = build(s, kind)
+    return lines(p, s, build=kind), p, s
+
+
+@dataclass(frozen=True)
+class Mark:
+    """A stroke of the plan, with its path."""
+
+    part: str
+    kind: str
+    points: list
+    stroke: Stroke
+
+
+def planned(found, p, s):
+    return [
+        Mark(part, kind, [(q.x, q.y) for q in stroke.samples], stroke)
+        for part, kind, stroke in plan(found, p, s)
+    ]
+
+
+def wide(found):
+    """The lines on the canvas of the recording."""
+    return tuple(
+        replace(n, points=tuple((2 * x, 2 * y) for x, y in n.points)) for n in found
+    )
+
+
+def paths(rec):
+    return [[(q.x, q.y) for q in stroke.samples] for stroke in rec.strokes]
+
+
+def grouped(strands):
+    """The raw strands in bundles: lines that run side by side."""
+    groups = []
+    for path in strands:
+        middle = path[len(path) // 2]
+        mine = [g for g in groups if any(near(middle, o) < 46 for o in g)]
+        groups = [g for g in groups if g not in mine]
+        groups.append([path, *(o for g in mine for o in g)])
+    return groups
+
+
+def limbs(found, p, rec, case):
+    for part in LIMBS:
+        rows = bones(p, part)
+        for i, (a, b) in enumerate(rows):
+            seen = {}
+            for line in found:
+                if line.part != part or line.kind != "contour":
+                    continue
+                for q in even(line.points):
+                    if min(rows, key=lambda ab: beside(q, *ab)[1]) == (a, b):
+                        step = int(beside(q, a, b)[0] * dist(a, b) / 6)
+                        seen.setdefault(step, []).append(q)
+            best = 0
+            cells = {
+                (int(x) // 15 + i, int(y) // 15 + j)
+                for qs in seen.values()
+                for x, y in qs
+                for i in (-1, 0, 1)
+                for j in (-1, 0, 1)
+            }
+            for path in paths(rec):
+                run = set()
+                for q in [*path, None]:
+                    if q and (int(q[0]) // 15, int(q[1]) // 15) in cells:
+                        run.add(int(beside(q, a, b)[0] * dist(a, b) / 6))
+                    else:
+                        best, run = max(best, len(run & set(seen))), set()
+            known = (*case, part, i) in BROKEN
+            if not known and len(seen) > 4 and best < 0.5 * len(seen) - 2:
+                yield f"{part} {i}: {best * 6} of {len(seen) * 6}"
+
+
+def mass(part):
+    body, _, side = part.partition(".")
+    return {"shoe": "leg"}.get(body, body) + side
+
+
+def overlaps(found, rec, marks):
+    """Where the outline of one limb stops at another limb, the other one is on top."""
+    outlines = [n for n in found if n.kind == "contour"]
+    drawn = [(m.part, path) for m, path in zip(marks, paths(rec), strict=True)]
+    for under in outlines:
+        if not under.part.startswith(("arm", "leg")):
+            continue
+        for top in outlines:
+            if not top.part.startswith(("arm", "leg")) or mass(top.part) == mass(
+                under.part
+            ):
+                continue
+            for q in (under.points[0], under.points[-1]):
+                if near(q, top.points) < 12:
+                    gap = min(near(q, path) for part, path in drawn)
+                    if gap > 20:
+                        yield f"{top.part} lost its line over {under.part}: {gap:.0f}"
+
+
+def hair(found, rec, marks, p):
+    head = tuple(2 * n for n in p.head)
+    edge = [q for n in found if n.part == "head" for q in n.points]
+    radius = 1.12 * max((dist(q, head) for q in edge), default=0)
+    raw = [even(n.points, 12) for n in found if n.kind == "strand"]
+    # A strand that runs up and back on itself has no direction of its own.
+    raw = [o for o in raw if dist(o[0], o[-1]) > 0.5 * size(o)]
+    cap = [o for o in raw if max(dist(q, head) for q in o) < radius]
+    bundles = grouped(cap) + grouped([o for o in raw if o not in cap])
+    for m, path in zip(marks, paths(rec), strict=True):
+        if m.kind != "strand":
+            continue
+        few = path[::6]
+        bundle = min(
+            bundles, key=lambda g: min(sum(near(q, o) for q in few) for o in g)
+        )
+        # The strokes do not follow the small waves of the raw strands.
+        most = max(size(even(o, 48)) for o in bundle)
+        if size(even(path, 48)) < 0.58 * most:
+            yield f"strand of {size(path):.0f} in a bundle of {most:.0f}"
+        slants = []
+        for a, b in pairwise(path[4::16]):
+            ways = []
+            for o in sorted(bundle, key=lambda o: near(a, o))[:8]:
+                i = min(range(len(o)), key=lambda i: dist(o[i], a))
+                k = min(max(0, i - 1), max(0, len(o) - 9))
+                ways.append(heading(o[k], o[min(len(o) - 1, k + 8)]))
+            slants.append(min(between(heading(a, b), way) for way in ways))
+        if slants and median(slants) > 30:
+            yield f"strand leaves its bundle by {median(slants):.0f} degrees"
+
+
+def pleats(found, rec, marks, p):
+    skirt = [even(n.points) for n in found if n.part == "skirt" and n.kind == "contour"]
+    waist = tuple(2 * n for n in p.waist)
+    mine = [q for m, q in zip(marks, paths(rec), strict=True) if m.kind == "fold"]
+    # The hem swings, or a thigh pushes it.
+    spots = []
+    for path in skirt:
+        bend = turns(path)
+        spots += [q for q, t in zip(path, bend, strict=True) if t > 5]
+    edge = [q for path in skirt for q in path]
+    for side in ("left", "right"):
+        (hip, knee), _ = bones(p, f"leg.{side}")
+        spots += [q for q in edge if beside(q, hip, knee)[1] < 12]
+    for path in mine:
+        if dist(path[0], waist) >= dist(path[-1], waist):
+            yield "a pleat runs up"
+        if near(path[-1], edge) > 16:
+            yield "a pleat stops before the hem"
+        elif near(path[-1], spots) > 36:
+            yield f"a pleat ends at no swing: {near(path[-1], spots):.0f}"
+
+
+def scraps(marks):
+    """Two strokes that are one line."""
+    solid = [m for m in marks if m.kind == "contour" and m.part.split(".")[0] != "shoe"]
+    for i, m in enumerate(solid):
+        for n in solid[i + 1 :]:
+            if m.part != n.part:
+                continue
+            for a in (m.points, m.points[::-1]):
+                for b in (n.points, n.points[::-1]):
+                    k, j = min(6, len(a) - 1), min(6, len(b) - 1)
+                    turn = between(heading(a[-1 - k], a[-1]), heading(b[0], b[j]))
+                    if dist(a[-1], b[0]) < 12 and turn < 25:
+                        yield f"{m.part} is in two pieces"
+
+
+def measure(case):
+    """What is wrong with the loose drawing of one figure, rule by rule."""
+    name, body, yaw = case
+    wrong = defaultdict(list)
+    try:
+        found, p, s = posed(name, body, yaw)
+        rec = loose(found, p, s)
+        marks, share = planned(found, p, s), Body(p, s).load["left"]
+    except Exception as error:  # noqa: BLE001
+        return case, {"error": [repr(error)]}
+    raw = len(figure(p, s, build=BUILDS[body])[1].strokes)
+    found = wide(found)
+    wrong["limbs"] = [*limbs(found, p, rec, case)]
+    wrong["overlap"] = [*overlaps(found, rec, marks)]
+    wrong["strands"] = [*hair(found, rec, marks, p)]
+    wrong["pleats"] = [*pleats(found, rec, marks, p)]
+    wrong["joined"] = [*scraps(marks)]
+    if len(marks) != len(rec.strokes) or any(m.kind == "hatch" for m in marks):
+        wrong["hatch"].append("hatching")
+    wrong["hatch"] += sorted(
+        {(m.part, m.kind) for m in marks} - {(n.part, n.kind) for n in found}
+    )
+    drawn = {m.part.split(".")[0] for m in marks if m.kind == "contour"}
+    visible = {n.part.split(".")[0] for n in found if n.kind == "contour"}
+    wrong["parts"] = sorted({*visible, "torso", "skirt"} - {"hair"} - drawn)
+    wrong["parts"] += {"shoe.left", "shoe.right"} & {n.part for n in found} - {
+        m.part for m in marks
+    }
+    kinds = [n.kind for n in found]
+    soft = sum(m.kind in ("strand", "fold") for m in marks)
+    if 4 * soft > kinds.count("strand") + kinds.count("fold"):
+        wrong["quarter"].append(soft)
+    if 3 * len(rec.strokes) > raw:
+        wrong["third"].append((len(rec.strokes), raw))
+    peaks = []
+    for m, stroke in zip(marks, rec.strokes, strict=True):
+        press = [q.pressure for q in stroke.samples]
+        peaks.append(max(press))
+        if max(press[0], press[-1]) >= max(press[1:-1]):
+            wrong["ends"].append(m.part)
+        if m.part in ("hair", "skirt") and press[-1] > 0.15:
+            wrong["tips"].append((m.part, press[-1]))
+        times = [q.time_s for q in stroke.samples]
+        if any(b <= a for a, b in pairwise(times)):
+            wrong["time"].append(m.part)
+    if max(peaks) - min(peaks) < 0.3:
+        wrong["range"].append(max(peaks) - min(peaks))
+    if abs(share - 0.5) > 0.06:
+        rows = {
+            side: median(
+                q.pressure
+                for m, stroke in zip(marks, rec.strokes, strict=True)
+                if m.part == f"leg.{side}"
+                for q in stroke.samples
+            )
+            for side in ("left", "right")
+            if any(m.part == f"leg.{side}" for m in marks)
+        }
+        heavy, light = ("left", "right") if share > 0.5 else ("right", "left")
+        if len(rows) == 2 and rows[heavy] <= rows[light]:
+            wrong["load"].append((share, rows))
+    turn = [
+        next(i for i, parts in enumerate(ORDER) if m.part.split(".")[0] in parts)
+        for m in marks
+    ]
+    if turn != sorted(turn):
+        wrong["order"].append(turn)
+    return case, {rule: rows for rule, rows in wrong.items() if rows}
+
+
+@pytest.fixture(scope="module")
+def sweep():
+    cases = [(n, b, yaw) for n in POSED for b in BUILDS for yaw in YAWS]
+    assert len(cases) == len(POSED) * 4 * 8
+    with ProcessPoolExecutor(6) as pool:
+        return dict(pool.map(measure, cases, chunksize=8))
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        *("error", "hatch", "limbs", "parts", "overlap", "quarter", "strands"),
+        *("pleats", "joined", "third", "ends", "tips", "range", "load", "time"),
+        "order",
+    ],
+)
+def test_every_figure_keeps_the_rule(sweep, rule):
+    wrong = {case: rows[rule] for case, rows in sweep.items() if rule in rows}
+    assert not wrong
+
+
+def test_each_visible_hand_has_a_line():
+    for name in POSED:
+        found, p, s = posed(name)
+        drawn = [m.points for m in planned(found, p, s) if m.part == "hand"]
+        for line in wide(found):
+            if (
+                line.part == "hand"
+                and line.kind == "contour"
+                and size(line.points) > 60
+            ):
+                spots = [(2 * h.hand[0], 2 * h.hand[1]) for h in (p.left, p.right)]
+                middle = line.points[len(line.points) // 2]
+                spot = min(spots, key=lambda q: dist(middle, q))
+                assert any(near(spot, path) < 70 for path in drawn), name
+
+
+def test_the_plan_is_the_drawing():
+    for name in POSED:
+        found, p, s = posed(name)
+        rows, rec = plan(found, p, s, seed=5), loose(found, p, s, seed=5)
+        assert isinstance(rows, tuple) and rec.size == (2000, 2920)
+        assert tuple(stroke for _, _, stroke in rows) == rec.strokes
+        labels = {(n.part, n.kind) for n in found}
+        assert {(part, kind) for part, kind, _ in rows} <= labels
+
+
+def test_each_planned_stroke_follows_lines_of_its_label():
+    for name in POSED:
+        found, p, s = posed(name)
+        for m in planned(found, p, s):
+            mine = [
+                q
+                for n in wide(found)
+                if (n.part, n.kind) == (m.part, m.kind)
+                for q in even(n.points)
+            ]
+            gaps = sorted(near(q, mine) for q in m.points[::4])
+            # A pleat may move its foot to the place where the hem swings.
+            most = 50 if m.kind == "fold" else 25
+            assert gaps[len(gaps) // 2] < most, (name, m.part, m.kind)
+
+
+def test_the_main_figures_have_pleats_that_are_not_evenly_spaced():
+    spread = []
+    for name in POSED:
+        found, p, s = posed(name)
+        marks = planned(found, p, s)
+        feet = [m for m in marks if m.kind == "fold"]
+        assert 1 <= len(feet) <= 3, name
+        if len(feet) > 1:
+            hem = [q for m in marks if m.part == "skirt" for q in m.points]
+            left, right = min(q[0] for q in hem), max(q[0] for q in hem)
+            spots = sorted(m.points[-1][0] for m in feet)
+            gaps = [b - a for a, b in pairwise([left, *spots, right])]
+            spread.append(max(gaps) / min(gaps))
+    assert min(spread) > 1.15
+
+
+TORSO = "torso", "contour"
+
+
+def alone(*rows):
+    """Loose strokes of lines that stand alone beside a real figure."""
+    _, p, s = posed("waiting")
+    found = tuple(
+        Line(*label, tuple((x / 2, y / 2) for x, y in path), 0.8)
+        for label, path in rows
+    )
+    return loose(found, p, s)
+
+
+def bent(turn, x=300.0, y=300.0, reach=40):
+    path = [(x, y + 10.0 * i) for i in range(reach)]
+    a = radians(90 - turn)
+    for _ in range(reach):
+        path.append((path[-1][0] + 10 * cos(a), path[-1][1] + 10 * cos(radians(turn))))
+    return path
+
+
+def test_a_bend_is_heavier_and_slower_than_a_straight():
+    for x in (150.0, 1500.0):
+        (stroke,) = alone((TORSO, bent(55, x))).strokes
+        (plain,) = alone((TORSO, bent(0, x))).strokes
+        at = min(
+            range(len(stroke.samples)), key=lambda i: abs(stroke.samples[i].y - 690)
+        )
+        press = [
+            median(q.pressure for q in k.samples[at - 3 : at + 4])
+            for k in (stroke, plain)
+        ]
+        assert press[0] > 1.1 * press[1]
+
+        def speed(samples):
+            way = size([(q.x, q.y) for q in samples])
+            return way / (samples[-1].time_s - samples[0].time_s)
+
+        bend = speed(stroke.samples[at - 4 : at + 5])
+        assert bend < 0.6 * speed(stroke.samples[15:30])
+
+
+def test_a_line_is_heavier_where_another_limb_goes_under_it():
+    _, p, _ = posed("waiting")
+    (a, b), _ = bones(p, "leg.left")
+    over = [
+        (a[0] + 30 + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])) for t in (0, 0.5, 1)
+    ]
+    middle = over[1]
+    under = [(middle[0] + 4 + 10 * i, middle[1]) for i in range(20)]
+    top = ("leg.left", "contour"), over
+    plain = alone(top).strokes[0].samples
+    crossed = next(
+        k.samples
+        for k in alone(top, (("arm.right", "contour"), under)).strokes
+        if size([(q.x, q.y) for q in k.samples]) > 250
+        and max(q.x for q in k.samples) < middle[0] + 60
+    )
+
+    def at(samples):
+        close = [q.pressure for q in samples if dist((q.x, q.y), middle) < 20]
+        return median(close)
+
+    assert at(crossed) > 1.1 * at(plain)
+
+
+def test_pieces_that_go_on_become_one_stroke():
+    whole = bent(20)
+    rec = alone((TORSO, whole[:38]), (TORSO, whole[40:]))
+    assert len(rec.strokes) == 1
+    corner = bent(120)
+    rec = alone((TORSO, corner[:40]), (TORSO, corner[40:]))
+    assert len(rec.strokes) == 2
+
+
+def test_loose_is_repeatable_and_replays_to_the_same_image(tmp_path):
+    found, p, s = posed("late")
+    rec = loose(found, p, s)
+    assert rec == loose(found, p, s)
+    assert rec != loose(found, p, s, seed=7)
+    rec.save(tmp_path / "late.json")
+    again = Recording.load(tmp_path / "late.json")
+    assert again == rec
+    assert render(again).tobytes() == render(rec).tobytes()
+
+
+def elbow(s):
+    (one, (upper, fore, hand)) = s.arms
+    return replace(s, arms=(one, (upper, fore + 25, hand + 25)))
+
+
+def knee(s):
+    """Lift one foot by bending the knee. The hips stay."""
+    (thigh, shin), other = s.legs
+    length, lean = FLAT.leg[1], radians(s.depth.legs[0][1])
+    up = length * cos(lean) * (cos(radians(shin)) - cos(radians(shin + 30)))
+    depth = replace(s.depth, lift=(s.depth.lift[0] + up, s.depth.lift[1]))
+    return replace(s, legs=((thigh, shin + 30), other), depth=depth)
+
+
+def pitch(s):
+    return replace(s, pitch=s.pitch - 24)
+
+
+@pytest.mark.parametrize(
+    "name, change, moved, still",
+    [
+        (
+            "arms_out",
+            elbow,
+            "arm.right",
+            ("leg.left", "leg.right", "arm.left", "skirt"),
+        ),
+        ("waiting", knee, "leg.left", ("arm.left", "arm.right", "torso", "face")),
+        ("late", pitch, "face", ("leg.left", "leg.right", "skirt", "shoe.left")),
+    ],
+    ids=["elbow", "knee", "head"],
+)
+def test_strokes_follow_the_joint_that_moves(name, change, moved, still):
+    _, p, s = posed(name)
+    s2 = change(s)
+    p2 = build(s2, FLAT)
+    before, after = lines(p, s), lines(p2, s2)
+    old, new = loose(before, p, s), loose(after, p2, s2)
+    old_marks, new_marks = planned(before, p, s), planned(after, p2, s2)
+    before, after = wide(before), wide(after)
+
+    def of(part, marks, rec):
+        rows = zip(marks, paths(rec), strict=True)
+        return [path for m, path in rows if m.part == part and m.kind == "contour"]
+
+    def outline(part, found):
+        return [q for n in found if n.part == part for q in even(n.points)]
+
+    fresh = [q for path in of(moved, new_marks, new) for q in path]
+    stale = outline(moved, before)
+    assert max(near(q, stale) for q in fresh) > 40
+    gaps = sorted(near(q, outline(moved, after)) for q in fresh)
+    assert gaps[int(0.9 * len(gaps))] < 10
+    for part in still:
+        was, now = of(part, old_marks, old), of(part, new_marks, new)
+        assert was and len(was) == len(now), part
+        a, b = [q for path in was for q in path], [q for path in now for q in path]
+        assert max(near(q, b) for q in a) < 8, part
+        assert max(near(q, a) for q in b) < 8, part
+
+
+def test_loose_reads_only_lines_joints_and_stance():
+    assert list(signature(loose).parameters) == ["lines", "p", "s", "seed"]
+    source = getsource(module)
+    tree = ast.parse(source)
+    names = {"figure", "mannequin", "pose", "replay", "sound", "stances", "stroke"}
+    used = {
+        n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level
+    }
+    assert used <= names
+    taken = {
+        a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names
+    }
+    assert not taken & {"STANCES", "WAITING", "figure", "late", "late_free"}
+    assert not re.search(r"late_free|from \.late", source)
+
+
+def test_loose_has_no_sample_coordinates_and_no_pose_names():
+    source = getsource(module)
+    tree = ast.parse(source)
+    words = set(re.findall(r"[a-z_]+", source.lower()))
+    others = "touch stride walk hail mull akimbo laces wave chin late"
+    assert not words & {*POSED, *others.split()}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.List | ast.Tuple):
+            pairs = [
+                n
+                for n in node.elts
+                if isinstance(n, ast.Tuple)
+                and len(n.elts) == 2
+                and all(
+                    isinstance(c, ast.Constant)
+                    and isinstance(c.value, int | float)
+                    and abs(c.value) > 9
+                    for c in n.elts
+                )
+            ]
+            assert len(pairs) < 3
