@@ -35,12 +35,6 @@ ORDER = (
     ("hair", "skirt"),
     ("shoe", "ground"),
 )
-BROKEN = {
-    ("laces", "tall", 225, "arm.right", 0),
-    ("laces", "broad", 45, "arm.right", 1),
-    ("laces", "broad", 225, "arm.right", 1),
-}
-"""Other parts cut these segments into pieces, each shorter than half of the segment."""
 
 
 def size(path):
@@ -145,60 +139,117 @@ def grouped(strands):
     return groups
 
 
-def limbs(found, p, rec, case):
+class Trail:
+    """A stroke, to ask many times which points it passes."""
+
+    def __init__(self, path, reach=10):
+        self.reach, self.cells = reach, defaultdict(list)
+        for q in even(path, 2):
+            self.cells[int(q[0] // reach), int(q[1] // reach)].append(q)
+
+    def passes(self, q):
+        x, y = (int(c // self.reach) for c in q)
+        return any(
+            dist(q, r) <= self.reach
+            for i in (-1, 0, 1)
+            for j in (-1, 0, 1)
+            for r in self.cells.get((x + i, y + j), ())
+        )
+
+
+def limbs(found, p, marks):
+    """One stroke of a limb follows half of the longer visible side of each bone."""
     for part in LIMBS:
         rows = bones(p, part)
-        for i, (a, b) in enumerate(rows):
-            seen = {}
-            for line in found:
-                if line.part != part or line.kind != "contour":
-                    continue
-                for q in even(line.points):
-                    if min(rows, key=lambda ab: beside(q, *ab)[1]) == (a, b):
-                        step = int(beside(q, a, b)[0] * dist(a, b) / 6)
-                        seen.setdefault(step, []).append(q)
-            best = 0
-            cells = {
-                (int(x) // 15 + i, int(y) // 15 + j)
-                for qs in seen.values()
-                for x, y in qs
-                for i in (-1, 0, 1)
-                for j in (-1, 0, 1)
-            }
-            for path in paths(rec):
-                run = set()
-                for q in [*path, None]:
-                    if q and (int(q[0]) // 15, int(q[1]) // 15) in cells:
-                        run.add(int(beside(q, a, b)[0] * dist(a, b) / 6))
-                    else:
-                        best, run = max(best, len(run & set(seen))), set()
-            known = (*case, part, i) in BROKEN
-            if not known and len(seen) > 4 and best < 0.5 * len(seen) - 2:
-                yield f"{part} {i}: {best * 6} of {len(seen) * 6}"
+        trails = [
+            Trail(m.points) for m in marks if (m.part, m.kind) == (part, "contour")
+        ]
+        sides = defaultdict(list)
+        for line in found:
+            if (line.part, line.kind) != (part, "contour"):
+                continue
+            for a, b in pairwise(even(line.points, 2)):
+                q = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+                i = min((0, 1), key=lambda i: beside(q, *rows[i])[1])
+                (x, y), (u, v) = rows[i]
+                way = (q[0] - x) * (u - x) + (q[1] - y) * (v - y)
+                if 0 <= way <= dist(*rows[i]) ** 2:
+                    left = (u - x) * (q[1] - y) >= (v - y) * (q[0] - x)
+                    sides[i, left].append((q, dist(a, b)))
+        for i in (0, 1):
+            mine = [sides[i, left] for left in (False, True)]
+            full = max(sum(n for _, n in side) for side in mine)
+            best = max(
+                (sum(n for q, n in o if t.passes(q)) for o in mine for t in trails),
+                default=0,
+            )
+            if full >= 2 and best < 0.5 * full:
+                yield f"{part} {i}: {best:.0f} of {full:.0f}"
 
 
-def mass(part):
-    body, _, side = part.partition(".")
-    return {"shoe": "leg"}.get(body, body) + side
-
-
-def overlaps(found, rec, marks):
-    """Where the outline of one limb stops at another limb, the other one is on top."""
-    outlines = [n for n in found if n.kind == "contour"]
-    drawn = [(m.part, path) for m, path in zip(marks, paths(rec), strict=True)]
-    for under in outlines:
-        if not under.part.startswith(("arm", "leg")):
+def overlaps(found, marks):
+    """Where the outline of a limb stops at another limb, that limb has its own line."""
+    outlines = [
+        (n.part, even(n.points, 2))
+        for n in found
+        if n.kind == "contour" and n.part.startswith(("arm", "leg", "hand"))
+    ]
+    for part, under in outlines:
+        if part == "hand" or dist(under[0], under[-1]) < 8 or len(under) < 12:
             continue
-        for top in outlines:
-            if not top.part.startswith(("arm", "leg")) or mass(top.part) == mass(
-                under.part
+        for end, inner in ((under[0], under[8]), (under[-1], under[-9])):
+            for top, path in outlines:
+                if top == part or len(path) < 14:
+                    continue
+                if near(end, path[5:-5]) >= 8 or near(inner, path[5:-5]) < 13:
+                    continue
+                own = [m.points for m in marks if (m.part, m.kind) == (top, "contour")]
+                gap = min((near(end, even(o, 2)) for o in own), default=999)
+                if gap > 18:
+                    yield f"{top} lost its line over {part}: {gap:.0f}"
+
+
+def locks(found, marks):
+    """No strand is shorter than 0.6 of the visible lock that it belongs to."""
+    raw = [even(n.points, 2) for n in found if n.kind == "strand"]
+    raw = [o for o in raw if dist(o[0], o[-1]) > 0.5 * size(o)]
+    for m in marks:
+        if m.kind != "strand":
+            continue
+        path = even(m.points, 2)
+        core = path[len(path) // 3 : 3 * len(path) // 4]
+        lengths = []
+        for other in raw:
+            trail = Trail(other, 35)
+            if 2 * sum(trail.passes(q) for q in core[::4]) < len(core[::4]):
+                continue
+            a, b = (min(other, key=lambda r: dist(q, r)) for q in (core[0], core[-1]))
+            if (
+                dist(a, b) < 8
+                or between(heading(core[0], core[-1]), heading(a, b)) > 45
             ):
                 continue
-            for q in (under.points[0], under.points[-1]):
-                if near(q, top.points) < 12:
-                    gap = min(near(q, path) for part, path in drawn)
-                    if gap > 20:
-                        yield f"{top.part} lost its line over {under.part}: {gap:.0f}"
+            lengths.append(size(other))
+        if not lengths:
+            yield f"strand of {size(path):.0f} belongs to no lock"
+        elif size(path) < 0.6 * max(lengths):
+            yield f"strand of {size(path):.0f} in a lock of {max(lengths):.0f}"
+
+
+def bends(marks):
+    """In one stroke, the bends are not lighter than the straight parts."""
+    for m in marks:
+        press = [q.pressure for q in m.stroke.samples]
+        sharp, flat = [], []
+        for i in range(6, len(press) - 14):
+            a, q, b = (m.points[k] for k in (i - 4, i, i + 4))
+            turn = between(heading(a, q), heading(q, b))
+            if turn >= 28:
+                sharp.append(press[i])
+            elif turn < 8:
+                flat.append(press[i])
+        if sharp and flat and median(sharp) < median(flat):
+            yield f"{m.part} {m.kind}: {median(sharp):.3f} < {median(flat):.3f}"
 
 
 def hair(found, rec, marks, p):
@@ -302,7 +353,10 @@ def pleats(found, rec, marks, p):
     mine = [q for m, q in zip(marks, paths(rec), strict=True) if m.kind == "fold"]
     # The hem swings, or a thigh pushes it.
     spots = []
-    for path in skirt:
+    # The hem may come in two lines that meet. It swings there too.
+    ends = [(a, b) for a in skirt for b in skirt if a is not b]
+    hems = [even([*a, *b]) for a, b in ends if dist(a[-1], b[0]) < 30]
+    for path in [*skirt, *hems]:
         bend = turns(path)
         spots += [q for q, t in zip(path, bend, strict=True) if t > 5]
     edge = [q for path in skirt for q in path]
@@ -312,6 +366,10 @@ def pleats(found, rec, marks, p):
     for path in mine:
         if dist(path[0], waist) >= dist(path[-1], waist):
             yield "a pleat runs up"
+        if dist(path[0], waist) > dist(path[-1], waist) / 3:
+            yield f"a pleat starts {dist(path[0], waist):.0f} from the waist"
+        if any(cuts(path[:-4], o) for o in skirt):
+            yield "a pleat cuts the outline of the skirt"
         if near(path[-1], edge) > 16:
             yield "a pleat stops before the hem"
         elif near(path[-1], spots) > 36:
@@ -396,8 +454,10 @@ def measure(case):
         return case, {"error": [repr(error)]}
     raw = len(figure(p, s, build=BUILDS[body])[1].strokes)
     found = wide(found)
-    wrong["limbs"] = [*limbs(found, p, rec, case)]
-    wrong["overlap"] = [*overlaps(found, rec, marks)]
+    wrong["limbs"] = [*limbs(found, p, marks)]
+    wrong["overlap"] = [*overlaps(found, marks)]
+    wrong["locks"] = [*locks(found, marks)]
+    wrong["bends"] = [*bends(marks)]
     wrong["strands"] = [*hair(found, rec, marks, p)]
     wrong["skull"] = [*skull(found, rec, marks, p)]
     wrong["weights"] = [*weights(found, rec, marks)]
@@ -472,6 +532,7 @@ def sweep():
         *("error", "hatch", "limbs", "parts", "overlap", "quarter", "strands"),
         *("pleats", "joined", "third", "ends", "tips", "range", "load", "time"),
         *("order", "skull", "weights", "hands", "collars"),
+        *("locks", "bends"),
     ],
 )
 def test_every_figure_keeps_the_rule(sweep, rule):
@@ -535,6 +596,17 @@ def test_the_main_figures_have_pleats_that_are_not_evenly_spaced():
             gaps = [b - a for a, b in pairwise([left, *spots, right])]
             spread.append(max(gaps) / min(gaps))
     assert min(spread) > 1.15
+
+
+def test_a_few_lines_give_a_few_strokes():
+    for name in ("late", "laces"):
+        found, p, s = posed(name)
+        assert loose((), p, s).strokes == ()
+        for i in range(0, len(found), 3):
+            loose(found[i : i + 1], p, s)
+            loose(found[i : i + 4], p, s)
+    short = [tuple((x + i, 570.0) for i in range(66)) for x in (250, 349)]
+    assert plan([Line("torso", "contour", path, 0.8) for path in short], p, s)
 
 
 TORSO = "torso", "contour"

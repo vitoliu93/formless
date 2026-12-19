@@ -8,6 +8,7 @@ from itertools import product
 import pytest
 from PIL import Image, ImageChops, ImageDraw
 
+from formless import figure as figure_module
 from formless import loose_study, mypaint
 from formless.builds import BUILDS
 from formless.figure import Line, figure, gust, lines
@@ -57,13 +58,13 @@ def run(monkeypatch, tmp_path):
 def drawn(monkeypatch):
     """The pose and the stance of every loose drawing."""
     seen = []
-    plain = loose_study.loosened
+    plain = loose_study.drawings
 
     def spy(p, s, build):
         seen.append((p, s))
         return plain(p, s, build)
 
-    monkeypatch.setattr(loose_study, "loosened", spy)
+    monkeypatch.setattr(loose_study, "drawings", spy)
     return seen
 
 
@@ -124,6 +125,24 @@ def test_a_pair_has_the_sketch_at_the_left_and_the_loose_drawing_at_the_right(
         assert same(seen, small.crop((10, 95, 990, 1345)))
         title = page.crop((1000 * i + 300, 1400, 1000 * i + 700, 1500))
         assert title.convert("L").getextrema()[0] < 100
+
+
+@pytest.mark.parametrize(
+    ("argv", "figures"),
+    [
+        (["late"], 1),
+        (["--board", "late", "wind"], 2),
+        (["--blind", "late", "wind"], 2),
+        (["late", "--nudge", "head=5"], 2),
+    ],
+)
+def test_the_geometry_of_a_figure_is_computed_once(run, monkeypatch, argv, figures):
+    calls, plain = [], figure_module.drawn
+    monkeypatch.setattr(
+        figure_module, "drawn", lambda *args: calls.append(args) or plain(*args)
+    )
+    run(*argv)
+    assert len(calls) == figures
 
 
 def test_the_count_has_both_drawings(run, tmp_path):
@@ -265,7 +284,7 @@ def test_a_blind_test_gives_no_names_away(run, tmp_path, capsys):
 
 
 def test_a_seed_gives_the_same_order_again(run, monkeypatch, tmp_path):
-    monkeypatch.setattr(loose_study, "loosened", lambda p, s, build: (None, None))
+    monkeypatch.setattr(loose_study, "drawings", lambda p, s, build: (None, None, None))
     blank = Image.new("RGB", (4, 4))
     monkeypatch.setattr(loose_study, "render", lambda recording: blank)
 

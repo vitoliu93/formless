@@ -253,6 +253,18 @@ def lines(
     return drawn(p, s, seed, build, sort)[2]
 
 
+def both(
+    p: Pose,
+    s: Stance,
+    seed: int = 42,
+    build: Build = FLAT,
+    sort: bool | None = None,
+) -> tuple[tuple[Image.Image, Recording], tuple[Line, ...]]:
+    """What `figure` and `lines` return, from one computation."""
+    mask, recording, found = drawn(p, s, seed, build, sort)
+    return (mask, recording), found
+
+
 def drawn(p, s, seed, build, sort):
     """The silhouette, the strokes and the labelled lines of one figure."""
     rng = Random(seed)

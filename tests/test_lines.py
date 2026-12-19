@@ -1,6 +1,8 @@
 import ast
 import hashlib
 import inspect
+import sys
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import fields
 from math import dist
 
@@ -9,7 +11,7 @@ from PIL import ImageFilter
 
 from formless import figure as module
 from formless.builds import BUILDS
-from formless.figure import Line, figure, lines
+from formless.figure import Line, both, figure, lines
 from formless.intent import stand
 from formless.lens import shot
 from formless.poses import POSES
@@ -101,9 +103,58 @@ def test_lines_are_the_lines_the_pencil_draws(case):
 def test_lines_and_figure_share_one_computation():
     tree = ast.parse(inspect.getsource(module))
     body = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
-    for name in ("figure", "lines"):
+    for name in ("figure", "lines", "both"):
         calls = [n.func.id for n in ast.walk(body[name]) if isinstance(n, ast.Call)]
         assert calls == ["drawn"]
+
+
+def test_both_is_the_figure_and_its_lines(case):
+    _, found, drawing, (p, s, kind) = case
+    assert both(p, s, build=kind) == (drawing, found)
+
+
+def covered(case):
+    """Runs of covered points in the lines of one figure: how long each run is."""
+    runs, emitted = [], 0
+
+    def spy(frame, event, _):
+        nonlocal emitted
+        code = frame.f_code
+        if event != "call" or code.co_name != "emit":
+            return
+        points, covers = frame.f_locals["run"], frame.f_back.f_locals["covers"]
+        if len(points) < 4:
+            return
+        emitted += 1
+        n = 0
+        for x, y, _ in [*points, (None, None, None)]:
+            if x is not None and any(m.getpixel((int(x), int(y))) for m in covers):
+                n += 1
+            elif n:
+                runs.append(n)
+                n = 0
+
+    p, s, kind = posed(*case)
+    sys.setprofile(spy)
+    try:
+        found = lines(p, s, build=kind)
+    finally:
+        sys.setprofile(None)
+    assert emitted == len(found)
+    return case, runs
+
+
+def test_at_most_two_points_in_a_row_lie_under_cover():
+    cases = [
+        (name, body, yaw)
+        for name in INTENTS | POSES
+        for body in BUILDS
+        for yaw in range(0, 360, 45)
+    ]
+    with ProcessPoolExecutor(6) as pool:
+        found = dict(pool.map(covered, cases, chunksize=8))
+    assert len(found) == 416 and any(found.values())
+    assert not {case: runs for case, runs in found.items() if max(runs, default=0) > 2}
 
 
 def test_a_line_is_one_continuous_visible_piece(case):
