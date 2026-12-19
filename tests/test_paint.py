@@ -636,3 +636,34 @@ def test_thin_paint_on_paper_keeps_its_hue(ink):
         rgb = im.getpixel((60, 30))
         for v, p, full in zip(rgb, paper, hex_rgb(ink)):
             assert min(p, full) - 1 <= v <= max(p, full) + 1, (ink, cover, rgb)
+
+
+def saturated_color(rng: random.Random) -> str:
+    values = [rng.randrange(180, 256), rng.randrange(180, 256), rng.randrange(64)]
+    rng.shuffle(values)
+    return "#" + "".join(f"{v:02x}" for v in values)
+
+
+# Near colours with one dark channel are where a mix first leaves the range.
+FOUND = [
+    ("#fed331", "#e9e824"),
+    ("#e7e11f", "#fecb1d"),
+    ("#e1ba2f", "#cdcb18"),
+    ("#fede28", "#e7f421"),
+    ("#e6c121", "#d1d618"),
+]
+
+
+def test_near_saturated_colors_stay_between():
+    rng = random.Random(11)
+    pairs = list(FOUND)
+    for _ in range(600):
+        under = saturated_color(rng)
+        pairs.append((under, near_color(rng, under)))
+    bad = []
+    for under, top in pairs:
+        for cover in (0.25, 0.6):
+            out = between(under, top, overlap(under, top, 0.0, cover), shift=False)
+            if out > 6:
+                bad.append((round(out), under, top, cover))
+    assert not bad, (len(bad), sorted(bad, reverse=True)[:5])
