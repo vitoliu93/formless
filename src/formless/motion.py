@@ -153,6 +153,20 @@ def refuse(keys: Sequence[Key], fps: int):
             raise ValueError(f"第 {i} 个姿态与前一个落在同一帧")
 
 
+def fitted(keys: Sequence[Key], build: Build) -> list[Key]:
+    """The keys for this build: the pelvis travels as far as the legs are long."""
+    share = sum(build.leg) / sum(FLAT.leg)
+    if share == 1:
+        return list(keys)
+    start = keys[0].intent.body.hip_x
+    out = []
+    for key in keys:
+        body = key.intent.body
+        body = replace(body, hip_x=start + share * (body.hip_x - start))
+        out.append(replace(key, intent=replace(key.intent, body=body)))
+    return out
+
+
 def same_feet(i: int, a: Points, b: Points, step: str | None):
     """Raise if a foot that may not move has another place in key figure i."""
     for side in SIDES:
@@ -662,6 +676,7 @@ def check(
 ) -> list[str]:
     """Return what is wrong with a whole movement. An empty list means nothing."""
     refuse(keys, fps)
+    keys = fitted(keys, build)
     times = ticks(keys, fps)
     if len(frames) != times[-1][1] + 1:
         return [f"共 {len(frames)} 帧，应为 {times[-1][1] + 1} 帧"]
@@ -727,6 +742,7 @@ def check(
 def play(keys: Sequence[Key], fps: int = 30, build: Build = FLAT) -> list[Stance]:
     """Every frame of the movement, in the same place as the figures of `stand`."""
     refuse(keys, fps)
+    given, keys = keys, fitted(keys, build)
     ends = []
     for i, key in enumerate(keys, 1):
         try:
@@ -745,7 +761,7 @@ def play(keys: Sequence[Key], fps: int = 30, build: Build = FLAT) -> list[Stance
             except ValueError as error:
                 raise ValueError(f"第 {first} 至 {last} 帧：{error}") from error
         frames += [stance] * (times[i][1] - times[i][0] + 1)
-    if found := check(frames, keys, fps, build):
+    if found := check(frames, given, fps, build):
         more = f"（共 {len(found)} 处）" if len(found) > 1 else ""
         raise ValueError(found[0] + more)
     return frames

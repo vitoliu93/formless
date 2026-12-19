@@ -62,6 +62,31 @@ CLOSE = replace(
         arms=((-8, -14, -14), (8, 0, -4)),
     ),
 )
+SET_OUT = Intent(
+    Stance(
+        640,
+        ((-3.05, 9.04), (-3.05, 9.04)),
+        (0, -3, -8, -10),
+        0,
+        -2,
+        ((-4, -10, -10), (-4, -10, -10)),
+        None,
+        0.16,
+    ),
+    look=84,
+    view=0,
+)
+MID_WAY = replace(
+    SET_OUT,
+    body=replace(
+        SET_OUT.body,
+        hip_x=530,
+        legs=((-19.38, 6.74), (7.11, 20.18)),
+        spine=(-2, -5, -10, -10),
+        arms=((20, 8, 4), (-24, -36, -36)),
+    ),
+)
+ARRIVED = replace(SET_OUT, body=replace(SET_OUT.body, hip_x=430))
 HAIL = replace(
     HANG,
     body=replace(HANG.body, arms=((-6, -2, -2), (0, 180, 180)), pitch=4),
@@ -93,6 +118,11 @@ MOVES: dict[str, tuple[Key, ...]] = {
         Key(AHEAD, 1.8, 0.1, "left"),
         Key(CLOSE, 3.5, 0.4, "right"),
     ),
+    "walk": (
+        Key(SET_OUT, 0, 0.2),
+        Key(MID_WAY, 1.5, 0, "left"),
+        Key(ARRIVED, 2.8, 0.5, "right"),
+    ),
     "hail": (
         Key(HANG, 0, 0.2),
         Key(HAIL, 2.2),
@@ -112,6 +142,7 @@ LABELS: dict[str, str] = {
     "touch": "抬手触额",
     "fold": "抱起双臂",
     "stride": "迈步",
+    "walk": "向前走",
     "hail": "侧举招手",
     "mull": "托腮沉思",
 }
