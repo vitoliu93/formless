@@ -66,6 +66,12 @@ class Depth:
     tilt: float = 0
     """Roll of the head about its nose. Positive takes the crown to the `right` side.
     The bone from the neck to the head already has it."""
+    lift: tuple[float, float] = (0, 0)
+    """How far each ankle is above the height at which it stands."""
+    droop: tuple[float, float] = (0, 0)
+    """How far the toe of each foot points down. A foot on the ground has 0."""
+    hip_z: float = 0
+    """Where the pelvis is toward the viewer. `hip_x` is the same across the picture."""
 
 
 def step(origin: Point, length: float, angle: float, depth: float, up=False) -> Point:
@@ -78,14 +84,15 @@ def step(origin: Point, length: float, angle: float, depth: float, up=False) -> 
 
 
 def solve(stance, build: Build = FLAT, depth: Depth | None = None) -> dict[str, Point]:
-    """Place every joint. Both ankles rest at ankle height above the ground."""
+    """Place every joint. A foot rests on the ground unless the depth lifts it."""
     depth = depth or getattr(stance, "depth", None) or Depth()
     drops = [
         sum(
             length * cos(radians(a)) * cos(radians(t))
             for length, a, t in zip(build.leg, angles, leans, strict=True)
         )
-        for angles, leans in zip(stance.legs, depth.legs, strict=True)
+        + lift
+        for angles, leans, lift in zip(stance.legs, depth.legs, depth.lift, strict=True)
     ]
     if abs(drops[0] - drops[1]) > build.pelvis:
         raise ValueError("Hip height difference exceeds pelvis width")
@@ -127,13 +134,19 @@ def solve(stance, build: Build = FLAT, depth: Depth | None = None) -> dict[str, 
             ("knee", "ankle"), build.leg, stance.legs[i], depth.legs[i], strict=True
         ):
             last = points[f"{side}.{name}"] = step(last, length, angle, lean)
-        yaw = radians(depth.feet[i])
+        yaw, down = radians(depth.feet[i]), radians(depth.droop[i])
         for name, (x, _, z) in (("heel", build.heel), ("toe", build.toe)):
+            y = 0.0
+            if depth.lift[i] or down:
+                y = last[1] + x * sin(down) - build.ankle * cos(down)
+                x = x * cos(down) + build.ankle * sin(down)
             points[f"{side}.{name}"] = (
                 last[0] + x * cos(yaw) + z * sin(yaw),
-                0.0,
+                y,
                 last[2] + z * cos(yaw) - x * sin(yaw),
             )
+    if depth.hip_z:
+        points = {k: (x, y, z + depth.hip_z) for k, (x, y, z) in points.items()}
     return points
 
 
@@ -261,5 +274,8 @@ def spin(stance, angle: float, build: Build = FLAT):
             turn=tuple(t + angle for t in depth.turn),
             head=depth.head + angle,
             tilt=depth.tilt,
+            lift=depth.lift,
+            droop=depth.droop,
+            hip_z=depth.hip_z,
         ),
     )
