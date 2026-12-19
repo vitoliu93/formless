@@ -36,7 +36,18 @@ def blend(a, b, t):
     return tuple(x + (y - x) * t for x, y in zip(a, b, strict=True))
 
 
-def render(cam, skeleton=None, scale=S, *, torso=None, touching=True):
+def render(
+    cam,
+    skeleton=None,
+    scale=S,
+    *,
+    torso=None,
+    hips=None,
+    head=None,
+    touching=True,
+):
+    """`torso`, `hips` and `head` move the drawn shells. The head follows the torso."""
+    head = head or torso
     im = Image.new("RGB", (W * scale, H * scale), BG)
     d = ImageDraw.Draw(im)
 
@@ -100,8 +111,8 @@ def render(cam, skeleton=None, scale=S, *, torso=None, touching=True):
             ring = [
                 (rx * cos(i * pi / 16), y, rz * sin(i * pi / 16)) for i in range(32)
             ]
-            if torso and y > 1100:
-                ring = [torso(q) for q in ring]
+            if move := torso if y > 1100 else hips:
+                ring = [move(q) for q in ring]
             loop(ring, "#718c9e", 2.4)
             if last:
                 for i in range(0, 32, 4):
@@ -109,7 +120,7 @@ def render(cam, skeleton=None, scale=S, *, torso=None, touching=True):
             last = ring
 
     def world(p):
-        return torso(p) if torso else p
+        return head(p) if head else p
 
     def skull(a, b):
         return world(
