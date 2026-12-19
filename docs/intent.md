@@ -152,16 +152,18 @@ def steady(stance: Stance, least: float = 15.0, build: Build = FLAT) -> Stance
 - 必须：换比例之后重新求解接触，手的位置表按该比例的尺寸成立。表里的距离按 `build` 的手臂粗细缩放。
 - 必须：同一套比例下，换姿态时每根骨头的长度相同（±0.01）。
 - 必须：`build=FLAT` 时所有结果与现在逐字节相同。
+- 成图：头的大小读 `build.head`，四肢和躯干的粗细读 `build.limb` 和骨长，不写死 `FLAT`。`formless-stances` 加 `--build NAME`；加 `--cast`，把每套比例 × 所画的每个姿态画成一张铅笔稿合图 `cast.png`，一行一套比例，同一把尺，看得出高矮。
 
 ## 机位
 
 ```python
 # src/formless/lens.py
-def shot(stance: Stance, yaw: float, build: Build = FLAT) -> Stance
+def shot(stance: Stance, yaw: float, build: Build = FLAT, *, about: tuple[float, float] | None = None) -> Stance
 ```
 
 `shot` 返回从绕人水平转了 `yaw` 度的相机看到的同一个人。`yaw` 为正时相机向画面右侧移动。人只摆一次：先 `stand`，再 `shot`。
 
+- `about` 是转轴在地面上的位置 `(x, z)`。缺省时取这个人自己的中心。一段动作的所有帧必须传同一个 `about`，这样踩在地上的脚转过去之后仍然不动。
 - 必须：`shot(s, 0)` 的关节与 `s` 相同。
 - 必须：`shot` 是刚体转动。任意两个关节的距离在转动前后相同（±0.01），高度不变。
 - 必须：`yaw` 取 −180 到 180 的任意值都能出图：骨架图、剪影、铅笔稿。背面看得到后脑和头发，看不到脸；手臂、腿和躯干的前后遮挡按转动后的深度决定。
