@@ -3,20 +3,21 @@
 import argparse
 import json
 import re
-from collections import Counter, defaultdict
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from itertools import pairwise
-from math import atan2, cos, degrees, floor, hypot, inf, isfinite, radians, sin
+from math import atan2, cos, degrees, hypot, inf, isfinite, radians, sin
 from pathlib import Path
 from random import Random
 
 from PIL import Image, ImageChops, ImageDraw, ImageOps
 
 from .builds import BUILDS
-from .figure import S, resample
+from .figure import figure, lines
 from .intent import dot, minus, plus, unit
 from .lens import pivot, shot
+from .loose import loose, plan
 from .mannequin import FLAT, heading, solve
 from .mypaint import render
 from .pose_study import CJK, INK, JADE, PAPER, RED, font
@@ -50,9 +51,6 @@ STRAIGHT = 3
 """A joint that bends less than this has no plane of its own to turn in."""
 SLACK = 30
 """Some arms hang with the elbow bent back by less than this. A turn bends them forward."""
-CELL = 16
-ASKEW = 20
-"""How many points of distance a line costs that runs square to the stroke."""
 
 
 def angle(text):
@@ -217,16 +215,11 @@ def posed(names, build, yaw):
 
 def loosened(p, s, build):
     """The lines of a figure and the loose drawing made of them."""
-    from .figure import lines
-    from .loose import loose
-
     marks = lines(p, s, build=build)
     return marks, loose(marks, p, s)
 
 
 def sketched(p, s, build):
-    from .figure import figure
-
     return figure(p, s, build=build)[1]
 
 
@@ -235,68 +228,22 @@ def rendered(recordings):
         return list(pool.map(render, recordings))
 
 
-def canvas_scale(marks, sketch):
-    """The size of the sketch over the size of its lines: they share one drawing."""
-    tall = max(y for mark in marks for _, y in mark.points)
-    full = max(q.y for stroke in sketch.strokes for q in stroke.samples)
-    for by in (1, S):
-        if abs(full / tall - by) < 0.05 * by:
-            return by
-    raise ValueError(f"figure.lines 与原始速写不是同一画幅：{tall:.0f} 对 {full:.0f}")
+def counted(labels):
+    """How many there are of each kind, and of each kind in each part."""
+    parts = {}
+    for part, kind in labels:
+        parts.setdefault(part, Counter())[kind] += 1
+    return {"kinds": Counter(kind for _, kind in labels), "parts": parts}
 
 
-def ways(points):
-    """Each point with the direction of its line there."""
-    last = len(points) - 1
-    for i, q in enumerate(points):
-        a, b = points[max(0, i - 1)], points[min(last, i + 1)]
-        long = hypot(b[0] - a[0], b[1] - a[1]) or 1
-        yield q, ((b[0] - a[0]) / long, (b[1] - a[1]) / long)
-
-
-def kinds(strokes, marks, by):
-    """The kind of line that each stroke follows. A recording does not store it."""
-    near = defaultdict(list)
-    for mark in marks:
-        points = resample(
-            [(x * by / S, y * by / S) for x, y in mark.points], 2.0, False
-        )
-        for (x, y), way in ways(points):
-            near[floor(x / CELL), floor(y / CELL)].append((x, y, way, mark.kind))
-    known = list(dict.fromkeys(mark.kind for mark in marks))
-    found = Counter()
-    for stroke in strokes:
-        samples = [(q.x / S, q.y / S) for q in stroke.samples]
-        total = dict.fromkeys(known, 0.0)
-        for (x, y), way in list(ways(samples))[:: max(1, len(samples) // 24)]:
-            best = dict.fromkeys(known, float(CELL + ASKEW))
-            cx, cy = floor(x / CELL), floor(y / CELL)
-            for i in (cx - 1, cx, cx + 1):
-                for j in (cy - 1, cy, cy + 1):
-                    for a, b, to, kind in near.get((i, j), ()):
-                        askew = abs(way[0] * to[1] - way[1] * to[0])
-                        cost = hypot(a - x, b - y) + ASKEW * askew
-                        best[kind] = min(best[kind], cost)
-            for kind, cost in best.items():
-                total[kind] += cost
-        found[min(total, key=total.get)] += 1
-    return found
-
-
-def count(marks, sketch, recording):
-    by = canvas_scale(marks, sketch)
-    drawn = kinds(recording.strokes, marks, by)
-    lines = Counter(mark.kind for mark in marks)
+def count(marks, sketch, rows):
+    """The lines of the sketch and the strokes of the plan, by kind and by part."""
+    lines = counted([(mark.part, mark.kind) for mark in marks])
+    strokes = counted([(part, kind) for part, kind, _ in rows])
+    strokes["kinds"] = dict.fromkeys(lines["kinds"], 0) | strokes["kinds"]
     return {
-        "sketch": {
-            "kinds": dict(lines),
-            "lines": len(marks),
-            "strokes": len(sketch.strokes),
-        },
-        "loose": {
-            "kinds": {kind: drawn[kind] for kind in lines},
-            "strokes": len(recording.strokes),
-        },
+        "sketch": {**lines, "lines": len(marks), "strokes": len(sketch.strokes)},
+        "loose": {**strokes, "strokes": len(rows)},
     }
 
 
@@ -316,7 +263,7 @@ def saved(image, path):
 def pair(out, name, suffix, s, p, build):
     sketch = sketched(p, s, build)
     marks, recording = loosened(p, s, build)
-    numbers = count(marks, sketch, recording)
+    numbers = count(marks, sketch, plan(marks, p, s))
     out.mkdir(parents=True, exist_ok=True)
     stem = out / f"{name}{suffix}"
     again = replayed(recording, Path(f"{stem}-loose.json"))

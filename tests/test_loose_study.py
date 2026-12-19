@@ -1,19 +1,18 @@
-"""The commands of docs/loose.md. A placeholder stands in for the loose drawing."""
+"""The commands of docs/loose.md."""
 
 import json
-import sys
-from dataclasses import dataclass, replace
+from collections import Counter
+from dataclasses import replace
 from itertools import product
-from types import ModuleType
 
 import pytest
 from PIL import Image, ImageChops, ImageDraw
 
-import formless.figure
 from formless import loose_study, mypaint
 from formless.builds import BUILDS
-from formless.figure import S, figure, gust
+from formless.figure import Line, figure, gust, lines
 from formless.lens import shot
+from formless.loose import loose, plan
 from formless.loose_study import JOINTS, NAMES, TITLES, nudge
 from formless.mannequin import FLAT, solve
 from formless.poses import POSES
@@ -27,28 +26,12 @@ from formless.triptych import posed
 SIZE = (2000, 2920)
 
 
-@dataclass(frozen=True)
-class Line:
-    part: str
-    kind: str
-    points: tuple
-    weight: float
-
-
 def stroke(points):
     return Stroke(tuple(Sample(x, y, 0.5, i / 100) for i, (x, y) in enumerate(points)))
 
 
-def placeholder_lines(p, s, seed=42, build=FLAT, sort=None):
-    return [
-        Line("torso", "contour", tuple((q.x / S, q.y / S) for q in k.samples), 1.0)
-        for k in figure(p, s, seed, build, sort)[1].strokes
-    ]
-
-
-def placeholder_loose(lines, p, s, seed=42):
-    strokes = [stroke([(x * S, y * S) for x, y in k.points]) for k in lines[::3]]
-    return Recording(SIZE, tuple(strokes), 16, seed)
+def loosely(p, s, build=FLAT):
+    return loose(lines(p, s, build=build), p, s)
 
 
 def quick(recording):
@@ -61,11 +44,7 @@ def quick(recording):
 
 @pytest.fixture
 def run(monkeypatch, tmp_path):
-    """The command with the placeholder and with a quick pencil."""
-    module = ModuleType("formless.loose")
-    module.loose = placeholder_loose
-    monkeypatch.setitem(sys.modules, "formless.loose", module)
-    monkeypatch.setattr(formless.figure, "lines", placeholder_lines, raising=False)
+    """The command with a quick pencil."""
     monkeypatch.setattr(loose_study, "render", quick)
 
     def command(*argv, out=tmp_path):
@@ -91,7 +70,7 @@ def drawn(monkeypatch):
 def loose_image(name, yaw=0, build=FLAT):
     s = shot(posed(name, build), yaw, build)
     p = checked_pose(s, build)
-    return quick(placeholder_loose(placeholder_lines(p, s, build=build), p, s))
+    return quick(loosely(p, s, build))
 
 
 def same(a, b):
@@ -148,17 +127,23 @@ def test_a_pair_has_the_sketch_at_the_left_and_the_loose_drawing_at_the_right(
 
 
 def test_the_count_has_both_drawings(run, tmp_path):
-    run("late")
-    s = posed("late")
-    total = len(figure(checked_pose(s), s)[1].strokes)
-    data = json.loads((tmp_path / "late-count.json").read_text())
-    assert data["sketch"] == {
-        "kinds": {"contour": total},
-        "lines": total,
-        "strokes": total,
-    }
-    kept = len(range(0, total, 3))
-    assert data["loose"] == {"kinds": {"contour": kept}, "strokes": kept}
+    run("wind")
+    s = posed("wind")
+    p = checked_pose(s)
+    marks = lines(p, s)
+    rows = plan(marks, p, s)
+    data = json.loads((tmp_path / "wind-count.json").read_text())
+    sketch, drawing = data["sketch"], data["loose"]
+    assert sketch["lines"] == len(marks)
+    assert sketch["strokes"] == len(figure(p, s)[1].strokes)
+    assert drawing["strokes"] == len(loose(marks, p, s).strokes)
+    for found, labels in (
+        (sketch, [(m.part, m.kind) for m in marks]),
+        (drawing, [(part, kind) for part, kind, _ in rows]),
+    ):
+        assert +Counter(found["kinds"]) == Counter(kind for _, kind in labels)
+        pairs = {(a, b): n for a, row in found["parts"].items() for b, n in row.items()}
+        assert pairs == Counter(labels)
 
 
 def test_the_name_of_a_file_has_the_build_and_the_yaw(run, drawn, tmp_path):
@@ -178,41 +163,25 @@ def test_the_files_go_to_the_output_folder(run, monkeypatch, tmp_path):
     assert "late-pair.png" in files(tmp_path / "output" / "loose")
 
 
-# The kind of each stroke
-
-
-def marks(by):
-    def line(kind, points):
-        return Line("skirt", kind, tuple((x * by, y * by) for x, y in points), 1.0)
-
-    edge = [(300, 300 + 5 * i) for i in range(100)]
-    fold = [(330, 300 + 5 * i) for i in range(100)]
-    rows = [
-        line("hatch", [(290 + 5 * i, 300 + k + 9 * i) for i in range(12)])
-        for k in range(0, 380, 7)
-    ]
-    return [*rows, line("contour", edge), line("fold", fold)]
-
-
-@pytest.mark.parametrize("by", [1, S])
-def test_a_stroke_has_the_kind_of_the_line_it_follows(by):
-    sketch = Recording(
-        SIZE, tuple(stroke([(600, 600), (600, 1590)]) for _ in "ab"), 16, 1
-    )
-    near = [(303, 310 + 5 * i) for i in range(90)]
-    fold = [(327, 310 + 5 * i) for i in range(90)]
-    hatch = [(290 + 5 * i, 440 + 9 * i) for i in range(12)]
-    loose = [stroke([(x * S, y * S) for x, y in k]) for k in (near, fold, fold, hatch)]
-    data = loose_study.count(marks(by), sketch, Recording(SIZE, tuple(loose), 16, 1))
-    assert data["sketch"]["kinds"] == {"hatch": 55, "contour": 1, "fold": 1}
-    assert data["loose"]["kinds"] == {"hatch": 1, "contour": 1, "fold": 2}
-    assert data["sketch"]["strokes"] == 2 and data["loose"]["strokes"] == 4
-
-
-def test_lines_on_another_canvas_are_refused():
-    sketch = Recording(SIZE, (stroke([(600, 600), (600, 1590)]),), 16, 1)
-    with pytest.raises(ValueError, match="画幅"):
-        loose_study.count(marks(1.5), sketch, sketch)
+def test_a_stroke_keeps_the_label_of_the_plan_wherever_it_lies():
+    hatch = [(300 + 5 * i, 300 + 9 * i) for i in range(12)]
+    marks = [Line("skirt", "hatch", tuple(hatch), 1.0)]
+    over_it = stroke([(2 * x, 2 * y) for x, y in hatch])
+    sketch = Recording(SIZE, (over_it, over_it), 16, 1)
+    rows = [("skirt", "fold", over_it), ("hair", "strand", over_it)]
+    assert loose_study.count(marks, sketch, rows) == {
+        "sketch": {
+            "kinds": {"hatch": 1},
+            "parts": {"skirt": {"hatch": 1}},
+            "lines": 1,
+            "strokes": 2,
+        },
+        "loose": {
+            "kinds": {"hatch": 0, "fold": 1, "strand": 1},
+            "parts": {"skirt": {"fold": 1}, "hair": {"strand": 1}},
+            "strokes": 2,
+        },
+    }
 
 
 # Many figures
@@ -390,8 +359,7 @@ def test_a_turn_draws_before_after_and_both(run, drawn, tmp_path):
     images = {}
     for when, (pose, stance) in (("before", (p, s)), ("after", (q, t))):
         images[when] = Image.open(tmp_path / f"{stem}-{when}.png").convert("RGB")
-        lines = placeholder_lines(pose, stance)
-        assert same(images[when], quick(placeholder_loose(lines, pose, stance)))
+        assert same(images[when], quick(loosely(pose, stance)))
     page = Image.open(tmp_path / f"{stem}-overlay.png").convert("RGB")
     ink = {"before": (196, 70, 49), "after": (25, 125, 126)}
     found = dict.fromkeys(("before", "after", "both"), 0)
@@ -465,11 +433,10 @@ def test_the_help_lists_the_joints(capsys):
     assert all(k in said and v in said for k, v in JOINTS.items())
 
 
-# The real drawing, once its module is there
+# The whole way, with the real pencil
 
 
 def test_the_real_loose_drawing_goes_through_the_command(tmp_path):
-    pytest.importorskip("formless.loose")
     loose_study.main(["late", "--out", str(tmp_path)])
     data = json.loads((tmp_path / "late-count.json").read_text())
     assert sum(data["loose"]["kinds"].values()) == data["loose"]["strokes"] > 0
