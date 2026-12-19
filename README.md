@@ -4,7 +4,7 @@
 
 Formless 用三维人形表达人物结构和动作，再从指定机位生成构图。画风可以改变比例，但同一个人物换动作、换机位时骨长不变。真人数据用于对照，不要求一比一复刻。
 
-**当前：Phase 2.5 · 艺术化运笔与造型提炼。** Phase 2 的人体骨架与动态速写已完成：姿态、人物比例、机位和连续动作都用数据指定。先用《迟了》对照原始速写与自动提炼稿，再检验同一套规则能否用于其他姿态。现有写意稿是手工样稿。
+**当前：Phase 2.5 · 艺术化运笔与造型提炼，规则已完成，待真人辨认。** Phase 2 的人体骨架与动态速写已完成：姿态、人物比例、机位和连续动作都用数据指定。写意稿由程序从任意姿态的原始速写里选线、并线、省线，不读手稿坐标。体积、光照、场景光色和颜料的底层也已做出，还没有画进人物成图。
 
 ![四套人物比例摆七个姿态](docs/images/cast.png)
 
@@ -32,6 +32,30 @@ uv run python -m formless.motion walk --build child --yaw 40
 第二条把「迟了」按 0°、45°、…、315° 八个机位画成 `output/around/around-late.png`。`--yaw 120` 让所画的每个人都换到这个机位。相机只水平转动。
 
 第三条画一段动作，输出到 `output/motion/`：铅笔稿动画 `.gif`、八帧合图 `.png`、五机位骨架动画 `-views.gif` 和逐帧坐标。动作名见 [moves.py](src/formless/moves.py)，写法见[动作合同](docs/motion.md)。
+
+## 写意稿
+
+![四个姿态的原始速写与写意稿](docs/images/loose.png)
+
+```sh
+uv run python -m formless.loose_study late
+uv run python -m formless.loose_study --board waiting looking wind late
+uv run python -m formless.loose_study late --nudge head=20
+```
+
+第一条在 `output/loose/` 输出 `late-pair.png`（原始速写与写意稿并排）、笔迹 `late-loose.json`、回放图和各部位笔数。可加 `--build child`、`--yaw 45`。第二条把几个姿态排成一张。第三条把一个关节转过 20°，输出改前、改后和叠图。`--blind NAME...` 输出不带标题的乱序稿，答案在 `key.json`。规则见[写意合同](docs/loose.md)。
+
+## 体积、光照、场景与颜料
+
+![《迟了》在四种光下的明暗与影子](docs/images/light.png)
+
+```sh
+uv run python -m formless.volume_study late
+uv run python -m formless.scene_study
+uv run python -m formless.paint_study
+```
+
+第一条输出人物的深度、表面朝向、部位三张图和四种光下的明暗与影子，见[体积合同](docs/volume.md)。第二条输出逆光、阴天、侧光三组光色和用颜料画的背景，见[场景合同](docs/scene.md)。第三条输出干湿和混色的色卡，见[颜料合同](docs/paint.md)。这三样还没有接到人物成图上。
 
 ## 三维骨架与摄像机
 
@@ -155,7 +179,7 @@ uv run formless-stances --waiting --figures
 
 运行 `uv run python -m formless.late`。打开 `output/late/pair.png` 对照原稿和精修稿。左图优先读取 `output/waiting/late-2b.png`。右图以原姿态为参照，单独编排轮廓、排线、笔压和时间，不随骨架参数自动变化。可用 `uv run formless-compare output/late/study.json --out output/late/replay` 回放。
 
-## 迟了 · 写意稿
+## 迟了 · 手工写意稿
 
 运行 `uv run python -m formless.late_free`。打开 `output/late-free/pair.png` 对比精修稿和写意稿。每次调用 `line` 画一笔，首个参数逐点指定笔压，0 表示提笔，9 表示满压。
 
