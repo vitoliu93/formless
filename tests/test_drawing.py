@@ -271,7 +271,7 @@ def test_the_skeleton_head_tilts():
 
 
 @pytest.mark.parametrize("size", BUILDS)
-@pytest.mark.parametrize(("name", "i"), [("stride", 33), ("stride", 84), ("walk", 64)])
+@pytest.mark.parametrize(("name", "i"), [("stride", 33), ("stride", 84), ("walk", 48)])
 def test_the_sole_follows_the_heel_and_the_toe(name, i, size):
     s, mask, recording = drawn(name, i, size)
     side = max(("left", "right"), key=lambda k: s.depth.lift[k == "right"])
@@ -344,7 +344,7 @@ def test_every_frame_is_drawn_in_the_same_way(monkeypatch):
 
 
 @pytest.mark.parametrize("size", BUILDS)
-@pytest.mark.parametrize("i", [0, 28, 34, 57])
+@pytest.mark.parametrize("i", [0, 26, 34, 40])
 def test_the_body_keeps_its_depth_from_the_side(i, size):
     s, mask, _ = drawn("walk", i, size)
     p, sizes = build(s, BUILDS[size]), BUILDS[size]
@@ -379,7 +379,7 @@ def test_the_skirt_has_no_step_at_the_hip_from_the_side():
 
 def test_the_belt_is_no_steeper_than_the_pelvis():
     for yaw in (0, 40, 120, 150):
-        for i in (28, 57):
+        for i in (26, 40):
             s, _, recording = drawn("walk", i, yaw=yaw)
             p, joints = build(s), solve(s)
             a, b = joints["left.hip"], joints["right.hip"]

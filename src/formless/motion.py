@@ -13,6 +13,8 @@ from functools import lru_cache, partial
 from math import (
     acos,
     asin,
+    atan2,
+    ceil,
     cos,
     degrees,
     dist,
@@ -73,6 +75,14 @@ RAISE = 0.1
 """Height of a foot on its way, as a share of the leg."""
 LEAVE, LAND = 0.36, 0.76
 """When a foot leaves the ground and comes down, as a share of the way between keys."""
+HALF_SHIFT = 0.13
+"""Half of the double-support handoff in seconds between chained steps."""
+DOUBLE_LIMIT = 0.4
+"""Most seconds both feet may stay down between chained steps."""
+HEADING_LIMIT = 5.0
+"""Most degrees by which ground travel may differ from facing."""
+MIN_PACE = 0.3
+"""Lowest share of mean speed allowed for the pelvis between chained steps."""
 DIP = 0.012
 """How much shorter the legs get in the middle of a way with a raised foot."""
 WAITS = (
@@ -153,17 +163,95 @@ def refuse(keys: Sequence[Key], fps: int):
             raise ValueError(f"第 {i} 个姿态与前一个落在同一帧")
 
 
-def fitted(keys: Sequence[Key], build: Build) -> list[Key]:
-    """The keys for this build: the pelvis travels as far as the legs are long."""
+def hermite(t: float, m0: float, m1: float) -> float:
+    t = max(0.0, min(1.0, t))
+    t2 = t * t
+    return (m0 + m1 - 2) * t2 * t + (3 - 2 * m0 - m1) * t2 + m0 * t
+
+
+def facing(view: float) -> tuple[float, float, float]:
+    angle = radians(view)
+    return -cos(angle), 0.0, sin(angle)
+
+
+def placed(key: Key, start_x: float, build: Build) -> Stance:
+    """Stand the key figure and shift it along its ground heading."""
+    stance = stood(key.intent, build)
     share = sum(build.leg) / sum(FLAT.leg)
-    if share == 1:
-        return list(keys)
-    start = keys[0].intent.body.hip_x
+    travel = share * (key.intent.body.hip_x - start_x)
+    turn = radians(key.intent.view)
+    dx = start_x + travel * cos(turn) - key.intent.body.hip_x
+    dz = -travel * sin(turn)
+    if not dx and not dz:
+        return stance
+    depth = replace(stance.depth, hip_z=stance.depth.hip_z + dz)
+    return replace(stance, hip_x=stance.hip_x + dx, depth=depth)
+
+
+def chains(keys: Sequence[Key]) -> list[bool]:
+    """Which interior keys link two steps without a hold."""
+    return [
+        0 < i < len(keys) - 1
+        and keys[i].hold == 0
+        and keys[i].step is not None
+        and keys[i + 1].step is not None
+        for i in range(len(keys))
+    ]
+
+
+def slopes_for(
+    keys: Sequence[Key],
+    ends: Sequence[Stance],
+    times: Sequence[tuple[int, int]],
+    fps: int,
+) -> list[tuple[float, float]]:
+    """Normalized pelvis endpoint slopes for each segment between keys."""
+    flow = chains(keys)
+    ahead = facing(keys[0].intent.view)
+    vel = [0.0] * len(keys)
+    i = 0
+    while i < len(keys) - 1:
+        if not flow[i + 1]:
+            i += 1
+            continue
+        end = i + 1
+        while end < len(keys) - 1 and flow[end]:
+            end += 1
+        n = end - i
+        h = [(times[i + j][0] - times[i + j - 1][1]) / fps for j in range(1, n + 1)]
+        pos = [
+            dot((ends[i + j].hip_x, 0.0, ends[i + j].depth.hip_z), ahead)
+            for j in range(n + 1)
+        ]
+        avg = [(pos[j + 1] - pos[j]) / h[j] for j in range(n)]
+        m = n - 1
+        lo = [h[j + 1] for j in range(m)]
+        mid = [2 * (h[j] + h[j + 1]) for j in range(m)]
+        hi = [h[j] for j in range(m)]
+        rhs = [3 * (h[j + 1] * avg[j] + h[j] * avg[j + 1]) for j in range(m)]
+        for j in range(1, m):
+            factor = lo[j] / mid[j - 1]
+            mid[j] -= factor * hi[j - 1]
+            rhs[j] -= factor * rhs[j - 1]
+        solved = [0.0] * m
+        solved[m - 1] = rhs[m - 1] / mid[m - 1]
+        for j in range(m - 2, -1, -1):
+            solved[j] = (rhs[j] - hi[j] * solved[j + 1]) / mid[j]
+        for j in range(m):
+            vel[i + 1 + j] = solved[j]
+        i = end
     out = []
-    for key in keys:
-        body = key.intent.body
-        body = replace(body, hip_x=start + share * (body.hip_x - start))
-        out.append(replace(key, intent=replace(key.intent, body=body)))
+    for j in range(1, len(keys)):
+        span_s = (times[j][0] - times[j - 1][1]) / fps
+        s0 = dot((ends[j - 1].hip_x, 0.0, ends[j - 1].depth.hip_z), ahead)
+        s1 = dot((ends[j].hip_x, 0.0, ends[j].depth.hip_z), ahead)
+        avg_v = (s1 - s0) / span_s
+        if (flow[j - 1] or flow[j]) and abs(avg_v) > 1e-6:
+            m0 = max(0.0, min(2.5, vel[j - 1] / avg_v))
+            m1 = max(0.0, min(2.5, vel[j] / avg_v))
+            out.append((m0, m1))
+        else:
+            out.append((0.0, 0.0))
     return out
 
 
@@ -253,11 +341,33 @@ ROUTES = routes()
 class Way:
     """Everything between two key figures. `at` gives the figure at a share of it."""
 
-    def __init__(self, first: Key, last: Key, build: Build):
+    def __init__(
+        self,
+        first: Key,
+        last: Key,
+        build: Build,
+        ends: tuple[Stance, Stance],
+        count: int,
+        fps: int,
+        flow_in: bool = False,
+        flow_out: bool = False,
+        slopes: tuple[float, float] = (0.0, 0.0),
+    ):
         self.build, self.step = build, last.step
         self.keys = first, last
         self.view = first.intent.view
-        self.ends = a, _b = [stood(k.intent, build) for k in self.keys]
+        self.ends = a, _b = list(ends)
+        self.flow_in = bool(self.step and flow_in)
+        self.flow_out = bool(self.step and flow_out)
+        self.slopes = slopes
+        span_s = count / fps
+        leave = min(LEAVE, HALF_SHIFT / span_s) if self.flow_in else LEAVE
+        land = max(LAND, 1 - HALF_SHIFT / span_s) if self.flow_out else LAND
+        if land - leave < 0.2:
+            leave, land = LEAVE, LAND
+        self.leave, self.land = leave, land
+        self.t_up = (floor(leave * count) + 1) / count if count > 1 else leave
+        self.t_down = (ceil(land * count) - 1) / count if count > 1 else land
         self.points = [solve(s, build) for s in self.ends]
         self.bones = [{s: arm_bones(p, s) for s in SIDES} for p in self.points]
         self.poles = [{s: unit(pole(p, s)) for s in SIDES} for p in self.points]
@@ -342,10 +452,26 @@ class Way:
             depth=depth,
         )
 
+    def pace(self, t: float) -> float:
+        if self.flow_in or self.flow_out:
+            return hermite(t, *self.slopes)
+        return ease(t)
+
+    def weight(self, t: float) -> float:
+        if self.flow_in:
+            w_in = sin(pi / 2 * min(1.0, t / self.t_up))
+        else:
+            w_in = ease(t / self.leave)
+        if self.flow_out:
+            w_out = sin(pi / 2 * min(1.0, (1 - t) / (1 - self.t_down)))
+        else:
+            w_out = ease((1 - t) / (1 - self.land))
+        return min(w_in, w_out)
+
     def feet(self, t):
         """Each ankle, the turn of each foot, how high it is and how its toe hangs."""
         a, b = self.points
-        u, air = ease(t), (t - LEAVE) / (LAND - LEAVE)
+        u, air = ease(t), (t - self.leave) / (self.land - self.leave)
         ankles, turns, lifts, droops = {}, [], [], []
         for i, side in enumerate(SIDES):
             share, lift = u, 0.0
@@ -396,7 +522,7 @@ class Way:
                 before, after = (
                     rise(self.step, p[f"{self.step}.ankle"]) for p in self.points
                 )
-                way = ease((t - LEAVE) / (LAND - LEAVE))
+                way = ease((t - self.leave) / (self.land - self.leave))
                 tall[self.step] = line(before, after, way)
             new = tall["right"] - tall["left"]
             if abs(new) >= 0.8 * build.pelvis:
@@ -491,21 +617,32 @@ class Way:
         return stance
 
     def at(self, t, plan=(Route(), Route()), waits=WAITS[0]) -> Stance:
-        x, z = line(self.ends[0].hip_x, self.ends[1].hip_x, ease(t)), 0.0
+        u = self.pace(t)
+        x = line(self.ends[0].hip_x, self.ends[1].hip_x, u)
+        z = line(self.ends[0].depth.hip_z, self.ends[1].depth.hip_z, u)
         body = self.trunk(t)
 
-        def placed(x, z):
+        def put_at(x, z):
             return self.reach(self.lower(body, t, x, z), t, plan, waits)
 
-        stance = placed(x, z)
+        stance = put_at(x, z)
         if not self.step:
             return stance
         # The mass is over the foot that stays for as long as the other one is up.
-        weight = min(ease(t / LEAVE), ease((1 - t) / (1 - LAND)))
+        weight = self.weight(t)
         points = solve(stance, self.build)
         rest = opposite(self.step)
-        share = line(*self.stands, ease((t - LEAVE) / (LAND - LEAVE)))
-        goal = mix(points[f"{rest}.heel"], points[f"{rest}.toe"], share)
+        heel, toe = points[f"{rest}.heel"], points[f"{rest}.toe"]
+        if self.flow_in or self.flow_out:
+            now_mass = centre(points)
+            share = max(
+                0.02, min(0.98, foot_of((now_mass[0], 0, now_mass[2]), heel, toe))
+            )
+        else:
+            share = line(
+                *self.stands, ease((t - self.leave) / (self.land - self.leave))
+            )
+        goal = mix(heel, toe, share)
         goal = mix(centre(points), goal, weight)
         for _ in range(40):
             now = centre(solve(stance, self.build))
@@ -513,7 +650,7 @@ class Way:
             if hypot(dx, dz) < 1e-7:
                 break
             x, z = x + 1.1 * dx, z + 1.1 * dz
-            stance = placed(x, z)
+            stance = put_at(x, z)
         return stance
 
     def arm_faults(self, stance, points, side):
@@ -671,17 +808,84 @@ def tangled(points, build) -> list[str]:
     ]
 
 
+def gait(
+    row: Sequence[Points],
+    keys: Sequence[Key],
+    times: Sequence[tuple[int, int]],
+    fps: int,
+) -> list[tuple[int, str]]:
+    """What is wrong with the way the figure walks on over the ground."""
+    found = []
+    ahead = facing(keys[0].intent.view)
+    for a, b in itertools.pairwise(range(len(keys))):
+        gone = keys[a].intent.body.hip_x - keys[b].intent.body.hip_x
+        if not keys[b].step or abs(gone) <= NEAR:
+            continue
+        way = minus(row[times[b][0]]["pelvis"], row[times[a][1]]["pelvis"])
+        along = dot(way, ahead) * (1 if gone > 0 else -1)
+        across = way[0] * ahead[2] - way[2] * ahead[0]
+        off = abs(degrees(atan2(across, along)))
+        if off > HEADING_LIMIT:
+            what = f"行进方向与朝向相差 {off:.1f}°，超过 {HEADING_LIMIT:g}°"
+            found.append((times[b][0], what))
+    flow = chains(keys)
+    place = [dot(p["pelvis"], ahead) for p in row]
+    for i in range(1, len(keys) - 1):
+        if not flow[i]:
+            continue
+        first, last = i - 1, i + 1
+        while flow[first]:
+            first -= 1
+        while flow[last]:
+            last += 1
+        start, end = times[first][1], times[last][0]
+        mean = (place[end] - place[start]) * fps / (end - start)
+        one, two = keys[i].step, keys[i + 1].step
+        ups = [
+            [
+                f
+                for f in range(times[k - 1][1], times[k][0] + 1)
+                if keys[k].step not in planted(row[f])
+            ]
+            for k in (i, i + 1)
+        ]
+        if not all(ups):
+            continue
+        middles = [(up[0] + up[-1]) // 2 for up in ups]
+        if abs(mean) * (end - start) / fps > NEAR:
+            for f in range(*middles):
+                share = (place[f + 1] - place[f]) * fps / mean
+                if share < MIN_PACE:
+                    what = f"相邻两步之间骨盆速度只有平均速度的 {share:.2f}，低于三成"
+                    found.append((f, what))
+        if one == two:
+            continue
+        land, leave = ups[0][-1] + 1, ups[1][0]
+        wait = (leave - land) / fps
+        if wait > DOUBLE_LIMIT + 1e-9:
+            what = f"换脚时双脚同时着地 {wait:.2f} 秒，超过 {DOUBLE_LIMIT:g} 秒"
+            found.append((leave, what))
+        move = minus(centre(row[land]), centre(row[land - 1]))
+        toward = minus(row[land][f"{one}.ankle"], row[land][f"{two}.ankle"])
+        side = plus(toward, ahead, -dot(toward, ahead))
+        # The body goes ahead all the time. The shift to the side shows the new foot.
+        ground = (move[0], 0, move[2])
+        if dot(ground, side if hypot(*side) > 1e-6 else toward) <= 0:
+            found.append((land, f"{LABELS[one]}脚落地时重心尚未向它移动"))
+    return found
+
+
 def check(
     frames: Sequence[Stance], keys: Sequence[Key], fps: int = 30, build: Build = FLAT
 ) -> list[str]:
     """Return what is wrong with a whole movement. An empty list means nothing."""
     refuse(keys, fps)
-    keys = fitted(keys, build)
+    start_x = keys[0].intent.body.hip_x
     times = ticks(keys, fps)
     if len(frames) != times[-1][1] + 1:
         return [f"共 {len(frames)} 帧，应为 {times[-1][1] + 1} 帧"]
     row = [solve(s, build) for s in frames]
-    ideal = [solve(stood(k.intent, build), build) for k in keys]
+    ideal = [solve(placed(k, start_x, build), build) for k in keys]
     found: list[tuple[int, str]] = jumps(row)
     skull = hypot(*build.temple) - DENT
     room = {s: min(skull, *(dent(p, s) for p in ideal)) - 1e-6 for s in SIDES}
@@ -736,32 +940,46 @@ def check(
         for i in range(start, end + 1):
             if foot not in planted(row[i]) and over(row[i], opposite(foot)) < -SOLE:
                 found.append((i, f"{LABELS[foot]}脚离地时重心不在另一只脚上"))
+    found += gait(row, keys, times, fps)
     return [f"第 {i} 帧：{what}" for i, what in sorted(dict.fromkeys(found))]
 
 
 def play(keys: Sequence[Key], fps: int = 30, build: Build = FLAT) -> list[Stance]:
     """Every frame of the movement, in the same place as the figures of `stand`."""
     refuse(keys, fps)
-    given, keys = keys, fitted(keys, build)
+    start_x = keys[0].intent.body.hip_x
     ends = []
     for i, key in enumerate(keys, 1):
         try:
-            ends.append(stood(key.intent, build))
+            ends.append(placed(key, start_x, build))
         except ValueError as error:
             raise ValueError(f"第 {i} 个姿态：{error}") from error
     for i, (a, b) in enumerate(itertools.pairwise(ends), 2):
         same_feet(i, solve(a, build), solve(b, build), keys[i - 1].step)
     times = ticks(keys, fps)
+    flow = chains(keys)
+    slopes = slopes_for(keys, ends, times, fps)
     frames = [ends[0]] * times[0][0]
     for i, stance in enumerate(ends):
         if i:
             first, last = times[i - 1][1], times[i][0]
             try:
-                frames += Way(keys[i - 1], keys[i], build).fill(last - first)
+                way = Way(
+                    keys[i - 1],
+                    keys[i],
+                    build,
+                    (ends[i - 1], stance),
+                    last - first,
+                    fps,
+                    flow[i - 1],
+                    flow[i],
+                    slopes[i - 1],
+                )
+                frames += way.fill(last - first)
             except ValueError as error:
                 raise ValueError(f"第 {first} 至 {last} 帧：{error}") from error
         frames += [stance] * (times[i][1] - times[i][0] + 1)
-    if found := check(frames, given, fps, build):
+    if found := check(frames, keys, fps, build):
         more = f"（共 {len(found)} 处）" if len(found) > 1 else ""
         raise ValueError(found[0] + more)
     return frames

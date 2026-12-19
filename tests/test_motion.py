@@ -6,7 +6,7 @@ import json
 import re
 from dataclasses import asdict, replace
 from functools import cache
-from math import dist, hypot
+from math import cos, dist, hypot, radians, sin
 from pathlib import Path
 
 import pytest
@@ -37,21 +37,6 @@ def played(name, build="standard"):
 @cache
 def joints(name, build="standard"):
     return [solve(s, BUILDS[build]) for s in played(name, build)]
-
-
-def sized(keys, build):
-    """The keys with the travel of the pelvis in the size of the legs of this build."""
-    size = sum(BUILDS[build].leg) / sum(FLAT.leg)
-    start = keys[0].intent.body.hip_x
-    return [
-        replace(
-            k.intent,
-            body=replace(
-                k.intent.body, hip_x=start + size * (k.intent.body.hip_x - start)
-            ),
-        )
-        for k in keys
-    ]
 
 
 def spans(name):
@@ -89,9 +74,16 @@ def test_the_movement_is_made_on_every_build(name, build):
 
 @pytest.mark.parametrize(("name", "build"), CASES)
 def test_the_key_frames_are_the_figures_of_stand(name, build):
-    ideal = sized(MOVES[name], build)
-    for intent, (_, start, _) in zip(ideal, spans(name), strict=True):
-        want = solve(stand(intent, build=BUILDS[build]), BUILDS[build])
+    keys = MOVES[name]
+    size = sum(BUILDS[build].leg) / sum(FLAT.leg)
+    start_x = keys[0].intent.body.hip_x
+    for key, start, _ in spans(name):
+        want = solve(stand(key.intent, build=BUILDS[build]), BUILDS[build])
+        travel = size * (key.intent.body.hip_x - start_x)
+        turn = radians(key.intent.view)
+        dx = start_x + travel * cos(turn) - key.intent.body.hip_x
+        dz = -travel * sin(turn)
+        want = {k: (p[0] + dx, p[1], p[2] + dz) for k, p in want.items()}
         got = joints(name, build)[start]
         assert max(dist(want[k], got[k]) for k in want) <= 0.5
 
@@ -219,7 +211,7 @@ def test_the_pelvis_travels_in_the_size_of_the_legs(build):
     size = sum(BUILDS[build].leg) / sum(FLAT.leg)
     keys = MOVES["walk"]
     frames = played("walk", build)
-    assert len({k.intent.body.hip_x for k in keys}) == 3
+    assert len({k.intent.body.hip_x for k in keys}) == 5
     assert frames[0].hip_x == keys[0].intent.body.hip_x
     for key, start, _ in spans("walk"):
         far = key.intent.body.hip_x - keys[0].intent.body.hip_x
@@ -243,7 +235,7 @@ def test_the_walk_takes_both_feet_forward(build):
     for side in SIDES:
         assert far(last[f"{side}.ankle"]) - front >= 0.3 * leg
     assert far(last["pelvis"]) - far(first["pelvis"]) >= 0.3 * leg
-    assert [k.step for k in MOVES["walk"]] == [None, "left", "right"]
+    assert [k.step for k in MOVES["walk"]] == [None, "left", "right", "left", "right"]
     # The body never goes back by more than a sway.
     best = far(first["head"])
     for p in row:
