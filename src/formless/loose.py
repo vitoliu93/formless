@@ -29,11 +29,12 @@ FORCE = {
     ("torso", "inner"): 0.4,
     ("sleeve", "inner"): 0.36,
     ("arm", "contour"): 0.8,
-    ("hand", "contour"): 0.75,
+    ("hand", "contour"): 0.86,
+    ("hand", "inner"): 0.5,
     ("skirt", "contour"): 0.85,
     ("leg", "contour"): 0.92,
     ("shoe", "contour"): 0.85,
-    ("shoe", "inner"): 0.3,
+    ("shoe", "inner"): 0.75,
     ("ground", "contour"): 0.4,
 }
 PLEAT = 0.68
@@ -180,10 +181,9 @@ class Body:
         """Give a hand the name of its side."""
         if line.part != "hand":
             return line.part
-        middle = line.points[len(line.points) // 2]
         return min(
             (f"hand.{name}" for name in SIDES),
-            key=lambda part: off(middle, *self.bones[part][0]),
+            key=lambda part: sum(off(q, *self.bones[part][0]) for q in line.points),
         )
 
 
@@ -385,7 +385,7 @@ def stubs(marks, body):
             middle = m.points[len(m.points) // 2]
             bone = body.bone("torso", middle)
             return 130 if project(middle, *bone)[0] > 0.15 else 44
-        return 90 if m.body == "skirt" else 60
+        return {"skirt": 90, "hand": 44}.get(m.body, 60)
 
     kept = [m for m in marks if size(m.points) > least(m)]
     for m in marks:
@@ -500,8 +500,20 @@ def fastened(marks):
     return out
 
 
+def fingers(lines, outline, body):
+    """The middle finger line of a hand whose outline is one stroke."""
+    kept = []
+    for side in SIDES:
+        part = f"hand.{side}"
+        mine = [n.points for n in lines if n.kind == "inner" and body.name(n) == part]
+        if mine and sum(m.part == part for m in outline) == 1:
+            middle = min(mine, key=lambda a: sum(apartness(a, [b]) for b in mine))
+            kept.append(Mark(part, "inner", even(list(middle))))
+    return kept
+
+
 def inners(lines):
-    """One line for the neck, the belt, each cuff and each shoe. No finger lines."""
+    """One line for the neck, the belt, each cuff and each shoe."""
     kept = []
     for line in sorted(
         (n for n in lines if n.kind == "inner" and n.part != "hand"),
@@ -838,9 +850,10 @@ def pressures(m, spots, marks, body, rng):
     path = m.points
     total = size(path)
     force = FORCE.get((m.body, m.kind), PLEAT) * m.force
-    if m.body in ("leg", "shoe"):
+    if m.body in ("leg", "shoe") and m.kind == "contour":
         share = body.load[m.part.split(".")[1]]
-        force *= 0.64 + 0.74 * share**6 / (share**6 + (1 - share) ** 6)
+        least = 0.64 if m.body == "leg" else 0.86
+        force *= least + (1.38 - least) * share**6 / (share**6 + (1 - share) ** 6)
     edge = m.part == "hair" and m.kind == "contour"
     if edge and outside(m, marks, body):
         force *= 1.5
@@ -850,6 +863,8 @@ def pressures(m, spots, marks, body, rng):
     for end in (path[0], path[-1]):
         meets = any(near(end, o) < 32 for o in others)
         caps.append((30, 0.5) if meets and not bound else (90, 0.16))
+    if m.body == "hand":
+        caps = [(24, 0.6)] * 2
     if bound:
         caps[0] = (50, 0.4)
     bend = turns(path, 4)
@@ -869,8 +884,14 @@ def pressures(m, spots, marks, body, rng):
         if m.body == "leg":
             shade = 0.5 + 0.45 * (shade - 0.5)
         over = max((exp(-((dist(q, spot) / 90) ** 2)) for spot in spots), default=0)
-        press = force * (0.4 + 0.95 * shade) * (1 + 0.5 * min(1, bend[i] / 50))
-        press *= (1 + 0.8 * over) * (1 + 0.2 * sin(run / 95 + phase))
+        sharp, sway = 0.5, 0.2
+        if m.body == "hand":
+            # A hand is small: every side of it is firm, and its corners stay open.
+            shade, sharp, sway = 0.6 + 0.1 * (shade - 0.5), 0.12, 0.08
+        press = force * (0.4 + 0.95 * shade) * (1 + sharp * min(1, bend[i] / 50))
+        if m.body == "hand":
+            over *= 0.15 if m.kind == "contour" else 0.0
+        press *= (1 + 0.8 * over) * (1 + sway * sin(run / 95 + phase))
         press *= accent(m, q, body)
         if m.kind == "strand" and any(near(q, o) < 15 for o in solid):
             press *= 0.5
@@ -924,9 +945,15 @@ def chosen(lines, p, s, build=FLAT):
     body = Body(p, s, build)
     outline = contours(lines, body)
     hair = strands(lines, outline, body)
-    marks = [*outline, *inners(lines), *hair, *folds(lines, outline, body)]
     marks = [
-        directed(replace(m, points=calm(m.points, 2 if m.body == "hand" else 5)), body)
+        *outline,
+        *fingers(lines, outline, body),
+        *inners(lines),
+        *hair,
+        *folds(lines, outline, body),
+    ]
+    marks = [
+        directed(replace(m, points=calm(m.points, 0 if m.body == "hand" else 5)), body)
         for m in marks
     ]
 

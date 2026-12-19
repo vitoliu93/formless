@@ -333,6 +333,56 @@ def scraps(marks):
                         yield f"{m.part} is in two pieces"
 
 
+def hands(found, marks, p):
+    """A hand keeps its whole outline, firm on every side, in one stroke a piece."""
+    wrists = [tuple(2 * n for n in h.wrist) for h in (p.left, p.right)]
+    mine = [m for m in marks if m.part == "hand"]
+    edge = [m for m in mine if m.kind == "contour"]
+    for line in found:
+        if line.part != "hand" or line.kind != "contour" or size(line.points) < 100:
+            continue
+        path = [q for q in even(line.points) if near(q, wrists) > 40]
+        # Where the edges of two hands nearly coincide, one line is enough.
+        seen = max(
+            (
+                sum(
+                    near(q, m.points) < 6
+                    or any(6 < near(q, o.points) < 14 for o in edge if o is not m)
+                    for q in path
+                )
+                / (len(path) or 1)
+                for m in edge
+            ),
+            default=0,
+        )
+        if path and seen < 0.95:
+            yield f"one stroke shows {seen:.2f} of the outline"
+    for m in edge:
+        press = [q.pressure for q in m.stroke.samples]
+        if size(m.points) > 100 and max(press) < 0.75:
+            yield f"light: {max(press):.2f}"
+        if size(m.points) > 100 and min(press[6:-6]) < 0.65:
+            yield f"fades in the middle: {min(press[6:-6]):.2f}"
+    inside = [m for m in mine if m.kind == "inner"]
+    if len(inside) > 2 or (inside and len(mine) > max(4, 1 + len(edge))):
+        yield f"{len(mine)} strokes"
+
+
+def collars(found, marks):
+    """The top edge of a shoe tells it from a bare foot."""
+    for line in found:
+        if line.part.startswith("shoe") and line.kind == "inner":
+            # Shoes side by side may share the line where the two nearly coincide.
+            peaks = [
+                max(q.pressure for q in m.stroke.samples)
+                for m in marks
+                if m.part.startswith("shoe") and m.kind == "inner"
+                if sum(near(q, m.points) for q in line.points) < 30 * len(line.points)
+            ]
+            if size(line.points) > 50 and max(peaks, default=0) < 0.5:
+                yield f"{line.part} has no clear top edge"
+
+
 def measure(case):
     """What is wrong with the loose drawing of one figure, rule by rule."""
     name, body, yaw = case
@@ -353,6 +403,8 @@ def measure(case):
     wrong["weights"] = [*weights(found, rec, marks)]
     wrong["pleats"] = [*pleats(found, rec, marks, p)]
     wrong["joined"] = [*scraps(marks)]
+    wrong["hands"] = [*hands(found, marks, p)]
+    wrong["collars"] = [*collars(found, marks)]
     if len(marks) != len(rec.strokes) or any(m.kind == "hatch" for m in marks):
         wrong["hatch"].append("hatching")
     wrong["hatch"] += sorted(
@@ -419,7 +471,7 @@ def sweep():
     [
         *("error", "hatch", "limbs", "parts", "overlap", "quarter", "strands"),
         *("pleats", "joined", "third", "ends", "tips", "range", "load", "time"),
-        *("order", "skull", "weights"),
+        *("order", "skull", "weights", "hands", "collars"),
     ],
 )
 def test_every_figure_keeps_the_rule(sweep, rule):
