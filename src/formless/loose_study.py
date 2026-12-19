@@ -14,7 +14,7 @@ from random import Random
 from PIL import Image, ImageChops, ImageDraw, ImageOps
 
 from .builds import BUILDS
-from .figure import figure, lines
+from .figure import both
 from .intent import dot, minus, plus, unit
 from .lens import pivot, shot
 from .loose import loose, plan
@@ -213,14 +213,10 @@ def posed(names, build, yaw):
     return {name: (s, p) for name, s, p in found}
 
 
-def loosened(p, s, build):
-    """The lines of a figure and the loose drawing made of them."""
-    marks = lines(p, s, build=build)
-    return marks, loose(marks, p, s, build=build)
-
-
-def sketched(p, s, build):
-    return figure(p, s, build=build)[1]
+def drawings(p, s, build):
+    """The sketch of a figure, its lines, and the loose drawing made of them."""
+    (_, sketch), marks = both(p, s, build=build)
+    return sketch, marks, loose(marks, p, s, build=build)
 
 
 def rendered(recordings):
@@ -261,8 +257,7 @@ def saved(image, path):
 
 
 def pair(out, name, suffix, s, p, build):
-    sketch = sketched(p, s, build)
-    marks, recording = loosened(p, s, build)
+    sketch, marks, recording = drawings(p, s, build)
     numbers = count(marks, sketch, plan(marks, p, s, build=build))
     out.mkdir(parents=True, exist_ok=True)
     stem = out / f"{name}{suffix}"
@@ -282,7 +277,8 @@ def sheet(out, names, suffix, poses, build):
     recordings = []
     for name in names:
         s, p = poses[name]
-        recordings += [sketched(p, s, build), loosened(p, s, build)[1]]
+        sketch, _, recording = drawings(p, s, build)
+        recordings += [sketch, recording]
     images = rendered(recordings)
     page = Image.new("RGB", (side + wide * len(names), top + 2 * tall), PAPER)
     d = ImageDraw.Draw(page)
@@ -310,7 +306,7 @@ def blind(out, names, seed, poses, build, yaw):
             )
     order = list(names)
     Random(seed).shuffle(order)
-    images = rendered([loosened(poses[n][1], poses[n][0], build)[1] for n in order])
+    images = rendered([drawings(poses[n][1], poses[n][0], build)[2] for n in order])
     out.mkdir(parents=True, exist_ok=True)
     for number, image in zip(numbers, images, strict=True):
         saved(image, out / f"{number}.png")
@@ -347,7 +343,7 @@ def moved(out, name, suffix, joint, deg, s, build, yaw):
         poses = [nudged_pose(q, build) for q in stances]
     except ValueError as error:
         raise ValueError(f"{name} 的{JOINTS[joint]}转 {deg:g}°：{error}") from error
-    recordings = [loosened(p, q, build)[1] for q, p in zip(stances, poses, strict=True)]
+    recordings = [drawings(p, q, build)[2] for q, p in zip(stances, poses, strict=True)]
     out.mkdir(parents=True, exist_ok=True)
     stem = f"{name}{suffix}-{joint}{deg:+g}"
     recordings = [
