@@ -495,35 +495,26 @@ def overlap(under: str, top: str, wet: float, cover: float):
     return im.getpixel((60, 30))
 
 
-def linear(v: float) -> float:
-    s = v / 255
-    return s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4
+def between(under: str, top: str, mixed, shift: bool) -> float:
+    """How far the mix leaves what it is allowed, in 0-255 steps.
 
-
-def encoded(v: float) -> float:
-    s = 12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055
-    return 255 * min(1.0, s)
-
-
-def between(under: str, top: str, mixed, green_shift: bool) -> float:
-    """How far the mix leaves the range of the two colours, in 0-255 steps.
-
-    Subtractive mixing may push green above the brighter colour, as in yellow
-    over blue. With green_shift the limit of green rises by 0.12 times the
-    difference of the two blues, in linear light. Red, blue and the lower limit
-    of green get no allowance.
+    Without shift the limit is the range of the two colours, per channel.
+    Subtractive mixing of different hues may leave that range, as when yellow
+    and blue give a green. With shift each channel may leave it by h times
+    0.35, and never by more than 80, where h is the largest minus the smallest
+    of the three channel differences. h is 0 when two colours differ only in
+    lightness in sRGB, such as two greys, so they get no allowance.
     """
     a, b = hex_rgb(under), hex_rgb(top)
-    low = [min(x, y) for x, y in zip(a, b)]
-    high = [max(x, y) for x, y in zip(a, b)]
-    if green_shift:
-        high[1] = encoded(linear(high[1]) + 0.12 * abs(linear(a[2]) - linear(b[2])))
-    return max(max(lo - v, v - hi) for v, lo, hi in zip(mixed, low, high))
+    diff = [x - y for x, y in zip(a, b)]
+    allowed = min(80.0, 0.35 * (max(diff) - min(diff))) if shift else 0.0
+    out = max(max(min(x, y) - v, v - max(x, y), 0) for v, x, y in zip(mixed, a, b))
+    return out - allowed
 
 
 def test_near_colors_do_not_turn_teal():
     mixed = overlap("#b4bcc2", "#b4b4b4", wet=0.0, cover=0.75)
-    assert between("#b4bcc2", "#b4b4b4", mixed, green_shift=False) <= 6, mixed
+    assert between("#b4bcc2", "#b4b4b4", mixed, shift=False) <= 6, mixed
 
 
 def random_color(rng: random.Random) -> str:
@@ -545,7 +536,7 @@ def test_random_pairs_stay_between(near):
         wet, cover = rng.choice((0.0, rng.random(), 1.0)), rng.uniform(0.05, 1.0)
         mixed = overlap(under, top, wet, cover)
         # Near colours get no allowance at all.
-        out = between(under, top, mixed, green_shift=not near)
+        out = between(under, top, mixed, shift=not near)
         if out > 6:
             bad.append((round(out), under, top, round(wet, 2), round(cover, 2)))
     assert not bad, (len(bad), sorted(bad, reverse=True)[:5])
@@ -576,3 +567,103 @@ def test_paint_gives_the_renderer_the_scaled_timeout(monkeypatch):
     paint(painting)
     assert seen == [_timeout(painting)]
     assert seen[0] > 60
+
+
+def test_greys_and_near_greys_stay_between():
+    rng = random.Random(8)
+    bad = []
+    for _ in range(240):
+        level = rng.randrange(256)
+        under = f"#{level:02x}{level:02x}{level:02x}"
+        other = rng.randrange(256)
+        grey = f"#{other:02x}{other:02x}{other:02x}"
+        top = near_color(rng, under) if rng.random() < 0.7 else grey
+        wet, cover = rng.choice((0.0, rng.random(), 1.0)), rng.uniform(0.05, 1.0)
+        out = between(under, top, overlap(under, top, wet, cover), shift=False)
+        if out > 6:
+            bad.append((round(out), under, top, round(wet, 2), round(cover, 2)))
+    assert not bad, (len(bad), sorted(bad, reverse=True)[:5])
+
+
+def alone(color: str):
+    im = paint(
+        Painting((120, 60), (Coat((hline(10, 110, 30, steps=12),), color, 24.0),))
+    )
+    return im.getpixel((60, 30))
+
+
+@pytest.mark.parametrize(
+    "color",
+    ["#ffffff", "#00ffff", "#ff00ff", "#ffff00", "#ff0000", "#00ff00", "#0000ff"],
+)
+def test_base_colors_come_back(color):
+    assert max(abs(a - b) for a, b in zip(alone(color), hex_rgb(color))) <= 2
+
+
+def test_any_color_comes_back():
+    rng = random.Random(4)
+    for color in ["#000000"] + [random_color(rng) for _ in range(400)]:
+        got = alone(color)
+        assert max(abs(a - b) for a, b in zip(got, hex_rgb(color))) <= 4, (color, got)
+
+
+@pytest.mark.parametrize(
+    ("row", "hues", "saturation"),
+    [
+        (0, (90, 150), 0.45),  # yellow over blue: green
+        (1, (270, 330), 0.40),  # red over blue: purple
+        (2, (15, 45), 0.60),  # red over yellow: orange
+    ],
+)
+def test_swatch_crossings_are_vivid(row, hues, saturation):
+    from formless.paint_study import swatch_painting
+
+    # The centre of the crossing in the wet=1 column of the swatch.
+    im = paint(swatch_painting())
+    rgb = im.getpixel((862, 164 + 280 * row))
+    hue, sat, _ = colorsys.rgb_to_hsv(*(v / 255 for v in rgb))
+    assert hues[0] <= hue * 360 <= hues[1], (rgb, hue * 360)
+    assert sat >= saturation, (rgb, sat)
+
+
+@pytest.mark.parametrize("ink", ["#1d4ed8", "#f2d024", "#d93829", "#5e4638"])
+def test_thin_paint_on_paper_keeps_its_hue(ink):
+    paper = hex_rgb("#faf8f2")
+    for cover in (0.2, 0.5, 0.8):
+        im = paint(
+            Painting((120, 60), (Coat((hline(10, 110, 30),), ink, 24.0, cover=cover),))
+        )
+        rgb = im.getpixel((60, 30))
+        for v, p, full in zip(rgb, paper, hex_rgb(ink)):
+            assert min(p, full) - 1 <= v <= max(p, full) + 1, (ink, cover, rgb)
+
+
+def saturated_color(rng: random.Random) -> str:
+    values = [rng.randrange(180, 256), rng.randrange(180, 256), rng.randrange(64)]
+    rng.shuffle(values)
+    return "#" + "".join(f"{v:02x}" for v in values)
+
+
+# Near colours with one dark channel are where a mix first leaves the range.
+FOUND = [
+    ("#fed331", "#e9e824"),
+    ("#e7e11f", "#fecb1d"),
+    ("#e1ba2f", "#cdcb18"),
+    ("#fede28", "#e7f421"),
+    ("#e6c121", "#d1d618"),
+]
+
+
+def test_near_saturated_colors_stay_between():
+    rng = random.Random(11)
+    pairs = list(FOUND)
+    for _ in range(600):
+        under = saturated_color(rng)
+        pairs.append((under, near_color(rng, under)))
+    bad = []
+    for under, top in pairs:
+        for cover in (0.25, 0.6):
+            out = between(under, top, overlap(under, top, 0.0, cover), shift=False)
+            if out > 6:
+                bad.append((round(out), under, top, cover))
+    assert not bad, (len(bad), sorted(bad, reverse=True)[:5])
