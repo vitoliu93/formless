@@ -9,11 +9,11 @@
 ```python
 @dataclass(frozen=True)
 class Solid:
-    size: tuple[int, int]   # 与 figure 的剪影同一画幅
-    mask: Image             # L，人形所在的像素
-    depth: Image            # F，朝向观察者为大，单位与关节坐标相同
-    normal: Image           # RGB 编码的单位法线，x 右、y 上、z 朝观察者
-    part: Image             # L，每个像素属于哪个部位的编号；编号表在 PARTS
+    size: tuple[int, int]  # 与 figure 的剪影同一画幅
+    mask: Image  # L，人形所在的像素
+    depth: Image  # F，朝向观察者为大，单位与关节坐标相同
+    normal: Image  # RGB 编码的单位法线，x 右、y 上、z 朝观察者
+    part: Image  # L，每个像素属于哪个部位的编号；编号表在 PARTS
 ```
 
 - 必须：`mask` 与 `figure(...)` 返回的剪影是同一个（同样的机位和比例）。

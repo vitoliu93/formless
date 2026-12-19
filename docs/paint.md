@@ -9,15 +9,16 @@
 @dataclass(frozen=True)
 class Coat:
     strokes: tuple[Stroke, ...]
-    ink: str            # "#rrggbb"
+    ink: str  # "#rrggbb"
     diameter: float
-    wet: float = 0.0    # 0 干，1 最湿
+    wet: float = 0.0  # 0 干，1 最湿
     cover: float = 1.0  # 0 到 1，颜料的遮盖力
+
 
 @dataclass(frozen=True)
 class Painting:
     size: tuple[int, int]
-    coats: tuple[Coat, ...]   # 按先后画
+    coats: tuple[Coat, ...]  # 按先后画
     paper: str = "#faf8f2"
     seed: int = 0
 ```
