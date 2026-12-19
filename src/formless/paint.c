@@ -4,43 +4,19 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define BANDS 7
-#define PIGS 5
 #define PI_F 3.14159265358979323846f
+/* Share of blue light that the green band also sees. It lets yellow and blue mix to green. */
+#define CROSS 0.2f
 
+/*
+ * A colour as three bands, each stored as its fourth root. A mix is a straight
+ * line in this space, so it is a power mean of the bands: darker than light,
+ * like paint. The same colour always gives the same latent, and red and blue
+ * can never leave the range of the two colours.
+ */
 typedef struct {
-    float c[PIGS];
-    float r[3];
+    float q[3];
 } Latent;
-
-static const float W_R[BANDS] = {0.00f, 0.00f, 0.00f, 0.02f, 0.24f, 0.42f, 0.32f};
-static const float W_G[BANDS] = {0.00f, 0.00f, 0.16f, 0.56f, 0.26f, 0.02f, 0.00f};
-static const float W_B[BANDS] = {0.30f, 0.58f, 0.12f, 0.00f, 0.00f, 0.00f, 0.00f};
-
-static const float PIG_REFL[PIGS][BANDS] = {
-    {0.96f, 0.98f, 0.22f, 0.11f, 0.004f, 0.003f, 0.015f},  /* blue */
-    {0.004f, 0.004f, 0.24f, 0.92f, 0.96f, 0.94f, 0.90f},   /* yellow */
-    {0.08f, 0.03f, 0.005f, 0.004f, 0.02f, 0.80f, 0.97f},   /* red */
-    {0.99f, 0.99f, 0.99f, 0.99f, 0.99f, 0.99f, 0.99f},     /* white */
-    {0.008f, 0.008f, 0.008f, 0.008f, 0.008f, 0.008f, 0.008f}, /* black */
-};
-
-static const float PIG_SCAT[PIGS] = {0.48f, 0.58f, 0.45f, 1.00f, 0.25f};
-
-static float PIG_K[PIGS][BANDS];
-static float PIG_S[PIGS][BANDS];
-
-static void init_pigments(void) {
-    for (int i = 0; i < PIGS; i++) {
-        for (int k = 0; k < BANDS; k++) {
-            float r = PIG_REFL[i][k];
-            float s = PIG_SCAT[i] * (0.12f + 0.88f * r);
-            float kk = s * (1.0f - r) * (1.0f - r) / (2.0f * r);
-            PIG_S[i][k] = s;
-            PIG_K[i][k] = kk;
-        }
-    }
-}
 
 static inline float srgb_to_lin(float s) {
     return s <= 0.04045f ? s / 12.92f : powf((s + 0.055f) / 1.055f, 2.4f);
@@ -52,122 +28,30 @@ static inline float lin_to_srgb(float l) {
     return l <= 0.0031308f ? 12.92f * l : 1.055f * powf(l, 1.0f / 2.4f) - 0.055f;
 }
 
-static inline void km_eval(const float c[PIGS], float out[3]) {
-    float r = 0.0f, g = 0.0f, b = 0.0f;
-    for (int k = 0; k < BANDS; k++) {
-        float K = c[0] * PIG_K[0][k] + c[1] * PIG_K[1][k] + c[2] * PIG_K[2][k] +
-                  c[3] * PIG_K[3][k] + c[4] * PIG_K[4][k];
-        float S = c[0] * PIG_S[0][k] + c[1] * PIG_S[1][k] + c[2] * PIG_S[2][k] +
-                  c[3] * PIG_S[3][k] + c[4] * PIG_S[4][k];
-        float x = K / (S > 1e-9f ? S : 1e-9f);
-        float refl = 1.0f + x - sqrtf(x * x + 2.0f * x);
-        r += W_R[k] * refl;
-        g += W_G[k] * refl;
-        b += W_B[k] * refl;
-    }
-    out[0] = r;
-    out[1] = g;
-    out[2] = b;
-}
-
-static void project_simplex(float v[PIGS]) {
-    float u[PIGS];
-    memcpy(u, v, sizeof(u));
-    for (int i = 0; i < PIGS; i++) {
-        for (int j = i + 1; j < PIGS; j++) {
-            if (u[j] > u[i]) {
-                float tmp = u[i];
-                u[i] = u[j];
-                u[j] = tmp;
-            }
-        }
-    }
-    float cssv = 0.0f;
-    int rho = 0;
-    for (int i = 0; i < PIGS; i++) {
-        cssv += u[i];
-        if (u[i] - (cssv - 1.0f) / (float)(i + 1) > 0.0f)
-            rho = i;
-    }
-    float sum = 0.0f;
-    for (int i = 0; i <= rho; i++) sum += u[i];
-    float theta = (sum - 1.0f) / (float)(rho + 1);
-    for (int i = 0; i < PIGS; i++) {
-        float x = v[i] - theta;
-        v[i] = x > 0.0f ? x : 0.0f;
-    }
-}
-
 static Latent rgb_to_latent(float sr, float sg, float sb) {
-    float target[3] = {srgb_to_lin(sr), srgb_to_lin(sg), srgb_to_lin(sb)};
-    float w = fminf(sr, fminf(sg, sb));
-    float m = fmaxf(sr, fmaxf(sg, sb));
-    float k = 1.0f - m;
-    float cr = sr - w, cg = sg - w, cb = sb - w;
-    float y = fminf(cr, cg);
-    float rem_r = cr - y, rem_g = cg - y;
-    float c[PIGS] = {
-        cb + 0.5f * rem_g + 0.01f,
-        y + 0.5f * rem_g + 0.01f,
-        rem_r + 0.01f,
-        w + 0.01f,
-        k + 0.01f,
-    };
-    float tot = c[0] + c[1] + c[2] + c[3] + c[4];
-    for (int i = 0; i < PIGS; i++) c[i] /= tot;
-
-    float tp[3] = {sqrtf(fmaxf(0.0f, target[0])), sqrtf(fmaxf(0.0f, target[1])),
-                   sqrtf(fmaxf(0.0f, target[2]))};
-    float lr = 0.6f;
-    const float eps = 1e-4f;
-    for (int step = 0; step < 60; step++) {
-        float cur[3];
-        km_eval(c, cur);
-        float cp[3] = {sqrtf(fmaxf(1e-6f, cur[0])), sqrtf(fmaxf(1e-6f, cur[1])),
-                       sqrtf(fmaxf(1e-6f, cur[2]))};
-        float err[3] = {cp[0] - tp[0], cp[1] - tp[1], cp[2] - tp[2]};
-        float c_new[PIGS];
-        for (int j = 0; j < PIGS; j++) {
-            float c2[PIGS];
-            memcpy(c2, c, sizeof(c2));
-            c2[j] += eps;
-            float nxt[3];
-            km_eval(c2, nxt);
-            float g = 0.0f;
-            for (int i = 0; i < 3; i++) {
-                float np = sqrtf(fmaxf(1e-6f, nxt[i]));
-                g += err[i] * (np - cp[i]) / eps;
-            }
-            c_new[j] = c[j] - lr * g;
-            if (c_new[j] < 0.0f) c_new[j] = 0.0f;
-        }
-        project_simplex(c_new);
-        memcpy(c, c_new, sizeof(c));
-        lr *= 0.96f;
-    }
-
+    float r = srgb_to_lin(sr), g = srgb_to_lin(sg), b = srgb_to_lin(sb);
+    float band[3] = {r, (1.0f - CROSS) * g + CROSS * b, b};
     Latent lat;
-    float base[3];
-    km_eval(c, base);
-    for (int i = 0; i < PIGS; i++) lat.c[i] = c[i];
-    for (int i = 0; i < 3; i++) lat.r[i] = target[i] - base[i];
+    for (int i = 0; i < 3; i++) lat.q[i] = sqrtf(sqrtf(band[i]));
     return lat;
 }
 
 static inline Latent latent_lerp(Latent a, Latent b, float t) {
     Latent out;
     float s = 1.0f - t;
-    for (int i = 0; i < PIGS; i++) out.c[i] = s * a.c[i] + t * b.c[i];
-    for (int i = 0; i < 3; i++) out.r[i] = s * a.r[i] + t * b.r[i];
+    for (int i = 0; i < 3; i++) out.q[i] = s * a.q[i] + t * b.q[i];
     return out;
 }
 
 static inline void latent_to_u8(const Latent *lat, unsigned char out[3]) {
-    float base[3];
-    km_eval(lat->c, base);
+    float lin[3];
     for (int i = 0; i < 3; i++) {
-        float s = lin_to_srgb(base[i] + lat->r[i]);
-        int v = (int)(s * 255.0f + 0.5f);
+        float x = lat->q[i] * lat->q[i];
+        lin[i] = x * x;
+    }
+    lin[1] = (lin[1] - CROSS * lin[2]) / (1.0f - CROSS);
+    for (int i = 0; i < 3; i++) {
+        int v = (int)(lin_to_srgb(lin[i]) * 255.0f + 0.5f);
         if (v < 0) v = 0;
         if (v > 255) v = 255;
         out[i] = (unsigned char)v;
@@ -252,8 +136,7 @@ static void sample_under(const Surface *surf, uint32_t stroke_id, float cx, floa
             if (amt <= 1e-5f) continue;
             float wa = w * amt;
             sum_amt += wa;
-            for (int i = 0; i < PIGS; i++) acc.c[i] += wa * lat->c[i];
-            for (int i = 0; i < 3; i++) acc.r[i] += wa * lat->r[i];
+            for (int i = 0; i < 3; i++) acc.q[i] += wa * lat->q[i];
         }
     }
     if (sum_w <= 1e-6f || sum_amt <= 1e-6f) {
@@ -263,8 +146,7 @@ static void sample_under(const Surface *surf, uint32_t stroke_id, float cx, floa
     }
     *out_frac = sum_amt / sum_w;
     float inv = 1.0f / sum_amt;
-    for (int i = 0; i < PIGS; i++) out_lat->c[i] = acc.c[i] * inv;
-    for (int i = 0; i < 3; i++) out_lat->r[i] = acc.r[i] * inv;
+    for (int i = 0; i < 3; i++) out_lat->q[i] = acc.q[i] * inv;
 }
 
 static void draw_dab(Surface *surf, uint32_t stroke_id, float cx, float cy, float base_r,
@@ -355,8 +237,6 @@ static void draw_dab(Surface *surf, uint32_t stroke_id, float cx, float cy, floa
 }
 
 int main(void) {
-    init_pigments();
-
     int32_t w = 0, h = 0, n_coats = 0;
     uint32_t seed = 0;
     float paper_rgb[3] = {0};

@@ -7,7 +7,8 @@ import struct
 import subprocess
 import tempfile
 from dataclasses import dataclass
-from math import isfinite
+from itertools import pairwise
+from math import hypot, isfinite
 from pathlib import Path
 
 from PIL import Image
@@ -143,6 +144,25 @@ def _binary() -> Path:
     return exe
 
 
+def _timeout(painting: Painting) -> float:
+    """Seconds allowed: a minute, plus time for every pixel the brush visits.
+
+    A full background visits 4.8e9 pixels and takes about 2.7 ns for each on a
+    busy 12-core Mac. 50 ns leaves room for a machine many times slower.
+    """
+    visits = 0.0
+    for coat in painting.coats:
+        radius = coat.diameter / 2
+        step = max(0.75, min(2.0, 0.14 * radius))
+        dab = (2 * radius * (1 + 0.55 * coat.wet) + 3) ** 2
+        for stroke in coat.strokes:
+            length = sum(
+                hypot(b.x - a.x, b.y - a.y) for a, b in pairwise(stroke.samples)
+            )
+            visits += (length / step + len(stroke.samples)) * dab
+    return 60 + 50e-9 * visits
+
+
 def paint(painting: Painting) -> Image.Image:
     w, h = painting.size
     pr, pg, pb = _parse_hex(painting.paper)
@@ -178,7 +198,7 @@ def paint(painting: Painting) -> Image.Image:
         input=b"".join(chunks),
         capture_output=True,
         check=False,
-        timeout=60,
+        timeout=_timeout(painting),
     )
     if done.returncode:
         raise RuntimeError(f"paint: {done.stderr.decode(errors='replace')[-500:]}")

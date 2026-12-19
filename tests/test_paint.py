@@ -1,12 +1,14 @@
 import colorsys
 import math
+import random
+import subprocess
 from itertools import pairwise
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
-from formless.paint import Coat, Painting, paint
+from formless.paint import Coat, Painting, _timeout, paint
 from formless.stroke import Sample, Stroke
 
 
@@ -477,3 +479,100 @@ def test_paint_study_outputs(tmp_path: Path):
     assert (
         fig.crop((0, 0, w // 2, h)).tobytes() != fig.crop((w // 2, 0, w, h)).tobytes()
     )
+
+
+def overlap(under: str, top: str, wet: float, cover: float):
+    stroke = hline(10, 110, 30, steps=12)
+    im = paint(
+        Painting(
+            (120, 60),
+            (
+                Coat((stroke,), under, 24.0),
+                Coat((stroke,), top, 24.0, wet=wet, cover=cover),
+            ),
+        )
+    )
+    return im.getpixel((60, 30))
+
+
+def linear(v: float) -> float:
+    s = v / 255
+    return s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4
+
+
+def encoded(v: float) -> float:
+    s = 12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055
+    return 255 * min(1.0, s)
+
+
+def between(under: str, top: str, mixed, green_shift: bool) -> float:
+    """How far the mix leaves the range of the two colours, in 0-255 steps.
+
+    Subtractive mixing may push green above the brighter colour, as in yellow
+    over blue. With green_shift the limit of green rises by 0.12 times the
+    difference of the two blues, in linear light. Red, blue and the lower limit
+    of green get no allowance.
+    """
+    a, b = hex_rgb(under), hex_rgb(top)
+    low = [min(x, y) for x, y in zip(a, b)]
+    high = [max(x, y) for x, y in zip(a, b)]
+    if green_shift:
+        high[1] = encoded(linear(high[1]) + 0.12 * abs(linear(a[2]) - linear(b[2])))
+    return max(max(lo - v, v - hi) for v, lo, hi in zip(mixed, low, high))
+
+
+def test_near_colors_do_not_turn_teal():
+    mixed = overlap("#b4bcc2", "#b4b4b4", wet=0.0, cover=0.75)
+    assert between("#b4bcc2", "#b4b4b4", mixed, green_shift=False) <= 6, mixed
+
+
+def random_color(rng: random.Random) -> str:
+    return f"#{rng.randrange(1 << 24):06x}"
+
+
+def near_color(rng: random.Random, color: str) -> str:
+    values = (int(v) + rng.randint(-24, 24) for v in hex_rgb(color))
+    return "#" + "".join(f"{max(0, min(255, v)):02x}" for v in values)
+
+
+@pytest.mark.parametrize("near", [False, True])
+def test_random_pairs_stay_between(near):
+    rng = random.Random(20)
+    bad = []
+    for _ in range(240):
+        under = random_color(rng)
+        top = near_color(rng, under) if near else random_color(rng)
+        wet, cover = rng.choice((0.0, rng.random(), 1.0)), rng.uniform(0.05, 1.0)
+        mixed = overlap(under, top, wet, cover)
+        # Near colours get no allowance at all.
+        out = between(under, top, mixed, green_shift=not near)
+        if out > 6:
+            bad.append((round(out), under, top, round(wet, 2), round(cover, 2)))
+    assert not bad, (len(bad), sorted(bad, reverse=True)[:5])
+
+
+def test_timeout_grows_with_size_and_strokes():
+    def timeout(diameter: float, strokes: int, length: float = 1000) -> float:
+        coat = Coat((hline(0, length, 50),) * strokes, "#1d4ed8", diameter)
+        return _timeout(Painting((2000, 200), (coat,)))
+
+    assert _timeout(Painting((100, 100), ())) == 60
+    assert timeout(100, 100) > timeout(100, 10) > 60
+    assert timeout(200, 10) > timeout(100, 10)
+    assert timeout(100, 10, 2000) > timeout(100, 10, 1000)
+
+
+def test_paint_gives_the_renderer_the_scaled_timeout(monkeypatch):
+    painting = Painting((200, 100), (Coat((hline(0, 200, 50),), "#1d4ed8", 80.0),))
+    paint(painting)  # build the binary first
+    seen = []
+    run = subprocess.run
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs["timeout"])
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    paint(painting)
+    assert seen == [_timeout(painting)]
+    assert seen[0] > 60
