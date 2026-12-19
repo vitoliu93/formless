@@ -17,10 +17,11 @@ from formless.figure import Line, figure, lines
 from formless.intent import stand
 from formless.lens import shot
 from formless.loose import Body, loose, plan
-from formless.mannequin import FLAT
+from formless.mannequin import FLAT, solve
 from formless.mypaint import render
 from formless.poses import POSES
 from formless.replay import Recording
+from formless.sound import centre
 from formless.space import INTENTS
 from formless.stances import build
 from formless.stroke import Stroke
@@ -115,10 +116,10 @@ class Mark:
     stroke: Stroke
 
 
-def planned(found, p, s):
+def planned(found, p, s, kind=FLAT):
     return [
         Mark(part, kind, [(q.x, q.y) for q in stroke.samples], stroke)
-        for part, kind, stroke in plan(found, p, s)
+        for part, kind, stroke in plan(found, p, s, build=kind)
     ]
 
 
@@ -208,11 +209,20 @@ def hair(found, rec, marks, p):
     # A strand that runs up and back on itself has no direction of its own.
     raw = [o for o in raw if dist(o[0], o[-1]) > 0.5 * size(o)]
     cap = [o for o in raw if max(dist(q, head) for q in o) < radius]
-    bundles = grouped(cap) + grouped([o for o in raw if o not in cap])
+    low = [o for o in raw if o not in cap]
+    bundles = grouped(cap) + grouped(low)
     for m, path in zip(marks, paths(rec), strict=True):
         if m.kind != "strand":
             continue
-        few = path[::6]
+        # On the skull a long strand comes down from the crown, across the cap.
+        fall = [q for q in path if dist(q, head) >= radius]
+        if size(fall) <= 60:
+            fall = (
+                [q for q in path if min(near(q, o) for o in low) < 12] if low else path
+            )
+        if size(fall) <= 60:
+            fall = path
+        few = fall[::6]
         bundle = min(
             bundles, key=lambda g: min(sum(near(q, o) for q in few) for o in g)
         )
@@ -221,7 +231,7 @@ def hair(found, rec, marks, p):
         if size(even(path, 48)) < 0.58 * most:
             yield f"strand of {size(path):.0f} in a bundle of {most:.0f}"
         slants = []
-        for a, b in pairwise(path[4::16]):
+        for a, b in pairwise(fall[4::16]):
             ways = []
             for o in sorted(bundle, key=lambda o: near(a, o))[:8]:
                 i = min(range(len(o)), key=lambda i: dist(o[i], a))
@@ -230,6 +240,60 @@ def hair(found, rec, marks, p):
             slants.append(min(between(heading(a, b), way) for way in ways))
         if slants and median(slants) > 30:
             yield f"strand leaves its bundle by {median(slants):.0f} degrees"
+
+
+def cuts(path, other):
+    """Do two lines cut each other?"""
+
+    def left(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) > (b[1] - a[1]) * (c[0] - a[0])
+
+    return any(
+        left(a, b, c) != left(a, b, d) and left(c, d, a) != left(c, d, b)
+        for a, b in pairwise(path[::2])
+        for c, d in pairwise(other[::2])
+    )
+
+
+def skull(found, rec, marks, p):
+    """Strands on the head: one hairline, and no band across the cap or the face."""
+    head = tuple(2 * n for n in p.head)
+    edge = [q for n in found if n.part == "head" for q in n.points]
+    radius = 1.12 * max((dist(q, head) for q in edge), default=0)
+    mine = [q for m, q in zip(marks, paths(rec), strict=True) if m.kind == "strand"]
+    cap = [o for o in mine if max(dist(q, head) for q in o) < radius]
+    if len(cap) > 1:
+        yield f"{len(cap)} strands stay on the cap"
+    raw = [n.points for n in found if n.kind == "strand"]
+    top = min(edge, key=lambda q: q[1]) if edge else head
+    for path in mine:
+        alone = 0
+        for q in path[::3]:
+            low = dist(q, head) < 0.84 * radius and dist(q, top) > 0.6 * radius
+            alone = alone + 1 if low and sum(near(q, o) < 52 for o in raw) < 3 else 0
+            if alone > 2:
+                yield "a strand goes over the face"
+                break
+    for line in cap[:1]:
+        # In a back view the long hair lies over the end of the hairline.
+        line = even(line)[6:-6]
+        start = [o for o in mine if dist(o[0], top) < 0.35 * radius]
+        if any(cuts(o, line) for o in start if o not in cap):
+            yield "a strand cuts the hairline"
+
+
+def weights(found, rec, marks):
+    peaks = [max(q.pressure for q in stroke.samples) for stroke in rec.strokes]
+    if max(peaks) < 0.85:
+        yield f"the heaviest line has only {max(peaks):.2f}"
+    raw = [n for n in found if n.part == "hair" and n.kind == "contour"]
+    edge = [
+        peak
+        for m, peak in zip(marks, peaks, strict=True)
+        if m.part == "hair" and m.kind == "contour"
+    ]
+    if any(size(n.points) > 400 for n in raw) and max(edge, default=0) < 0.7:
+        yield f"the edge of the hair is light: {max(edge, default=0):.2f}"
 
 
 def pleats(found, rec, marks, p):
@@ -275,8 +339,9 @@ def measure(case):
     wrong = defaultdict(list)
     try:
         found, p, s = posed(name, body, yaw)
-        rec = loose(found, p, s)
-        marks, share = planned(found, p, s), Body(p, s).load["left"]
+        kind = BUILDS[body]
+        rec = loose(found, p, s, build=kind)
+        marks, share = planned(found, p, s, kind), Body(p, s, kind).load["left"]
     except Exception as error:  # noqa: BLE001
         return case, {"error": [repr(error)]}
     raw = len(figure(p, s, build=BUILDS[body])[1].strokes)
@@ -284,6 +349,8 @@ def measure(case):
     wrong["limbs"] = [*limbs(found, p, rec, case)]
     wrong["overlap"] = [*overlaps(found, rec, marks)]
     wrong["strands"] = [*hair(found, rec, marks, p)]
+    wrong["skull"] = [*skull(found, rec, marks, p)]
+    wrong["weights"] = [*weights(found, rec, marks)]
     wrong["pleats"] = [*pleats(found, rec, marks, p)]
     wrong["joined"] = [*scraps(marks)]
     if len(marks) != len(rec.strokes) or any(m.kind == "hatch" for m in marks):
@@ -352,7 +419,7 @@ def sweep():
     [
         *("error", "hatch", "limbs", "parts", "overlap", "quarter", "strands"),
         *("pleats", "joined", "third", "ends", "tips", "range", "load", "time"),
-        "order",
+        *("order", "skull", "weights"),
     ],
 )
 def test_every_figure_keeps_the_rule(sweep, rule):
@@ -566,7 +633,8 @@ def test_strokes_follow_the_joint_that_moves(name, change, moved, still):
 
 
 def test_loose_reads_only_lines_joints_and_stance():
-    assert list(signature(loose).parameters) == ["lines", "p", "s", "seed"]
+    assert list(signature(loose).parameters) == [*("lines", "p", "s", "seed", "build")]
+    assert signature(plan).parameters.keys() == signature(loose).parameters.keys()
     source = getsource(module)
     tree = ast.parse(source)
     names = {"figure", "mannequin", "pose", "replay", "sound", "stances", "stroke"}
@@ -602,3 +670,52 @@ def test_loose_has_no_sample_coordinates_and_no_pose_names():
                 )
             ]
             assert len(pairs) < 3
+
+
+@pytest.mark.parametrize(
+    ("name", "yaw"),
+    [*((n, 0) for n in ("waiting", "looking", "wind", "late")), ("waiting", 180)],
+)
+def test_a_strand_runs_from_the_crown_to_the_end_of_the_hair(name, yaw):
+    found, p, s = posed(name, yaw=yaw)
+    head = (2 * p.head[0], 2 * p.head[1])
+    up = (2 * p.head[0] - 2 * p.neck[0], 2 * p.head[1] - 2 * p.neck[1])
+    skull = [q for n in wide(found) if n.part == "head" for q in n.points]
+    top = max(skull, key=lambda q: q[0] * up[0] + q[1] * up[1])
+    radius = max(dist(q, head) for q in skull)
+    mine = [m.points for m in planned(found, p, s) if m.kind == "strand"]
+    assert any(
+        dist(o[0], top) < 0.35 * radius and dist(o[-1], head) > 1.5 * radius
+        for o in mine
+    )
+
+
+@pytest.mark.parametrize("yaw", [30, 345])
+@pytest.mark.parametrize("name", ["waiting", "looking", "wind", "late"])
+def test_no_strand_goes_over_the_face(name, yaw):
+    found, p, s = posed(name, yaw=yaw)
+    assert not [*skull(wide(found), loose(found, p, s), planned(found, p, s), p)]
+
+
+def test_the_weight_on_each_leg_comes_from_the_build():
+    changed = 0
+    for name in POSED:
+        for body in ("tall", "child", "broad"):
+            kind = BUILDS[body]
+            found, p, s = posed(name, body)
+            points = solve(s, kind)
+            mass = centre(points)
+            gaps = []
+            for side in ("left", "right"):
+                heel, toe = points[f"{side}.heel"], points[f"{side}.toe"]
+                if max(heel[1], toe[1]) > 4:
+                    break
+                middle = [(heel[i] + toe[i]) / 2 for i in (0, 2)]
+                gaps.append(dist(middle, (mass[0], mass[2])))
+            if len(gaps) < 2:
+                continue
+            left, right = gaps
+            load = Body(p, s, kind).load["left"]
+            assert load == pytest.approx(right / (left + right))
+            changed += loose(found, p, s, build=kind) != loose(found, p, s)
+    assert changed

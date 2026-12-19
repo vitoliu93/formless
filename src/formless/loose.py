@@ -10,7 +10,7 @@ from math import acos, ceil, degrees, dist, exp, inf, pi, sin
 from random import Random
 
 from .figure import Line, S, resample
-from .mannequin import solve
+from .mannequin import FLAT, Build, solve
 from .pose import Pose, between
 from .replay import Recording
 from .sound import centre
@@ -18,25 +18,25 @@ from .stances import Stance
 from .stroke import Sample, Stroke
 
 STEP = 6.0
-DIAMETER = 19
+DIAMETER = 22
 SIDES = ("left", "right")
 FORCE = {
-    ("face", "contour"): 0.62,
-    ("head", "contour"): 0.6,
-    ("hair", "contour"): 0.56,
-    ("hair", "strand"): 0.66,
-    ("torso", "contour"): 0.56,
-    ("torso", "inner"): 0.36,
+    ("face", "contour"): 0.74,
+    ("head", "contour"): 0.82,
+    ("hair", "contour"): 0.7,
+    ("hair", "strand"): 0.8,
+    ("torso", "contour"): 0.82,
+    ("torso", "inner"): 0.4,
     ("sleeve", "inner"): 0.36,
-    ("arm", "contour"): 0.62,
-    ("hand", "contour"): 0.58,
-    ("skirt", "contour"): 0.64,
-    ("leg", "contour"): 0.56,
-    ("shoe", "contour"): 0.66,
+    ("arm", "contour"): 0.8,
+    ("hand", "contour"): 0.75,
+    ("skirt", "contour"): 0.85,
+    ("leg", "contour"): 0.92,
+    ("shoe", "contour"): 0.85,
     ("shoe", "inner"): 0.3,
     ("ground", "contour"): 0.4,
 }
-PLEAT = 0.56
+PLEAT = 0.68
 ORDER = (
     ("face", "head", "torso"),
     ("sleeve", "arm", "hand", "leg"),
@@ -131,7 +131,7 @@ def off(q, a, b):
 class Body:
     """The joints of the pose on the canvas, and the weight on each leg."""
 
-    def __init__(self, p: Pose, s: Stance):
+    def __init__(self, p: Pose, s: Stance, build: Build = FLAT):
         self.p = p
         self.bones = {}
         for name in SIDES:
@@ -152,13 +152,15 @@ class Body:
             self.bones["leg.left"][0][1], self.bones["leg.right"][0][1], 0.5
         )
         self.head = head
+        self.up = (head[0] - neck[0], head[1] - neck[1])
+        self.trunk = neck, pelvis
         self.bones |= {
             "torso": [(chest, waist), (waist, pelvis)],
             "skirt": [(waist, knees)],
             "face": [(head, neck)],
             "head": [(head, head)],
         }
-        points = solve(s)
+        points = solve(s, build)
         mass = centre(points)
         gaps = []
         for name in SIDES:
@@ -442,13 +444,34 @@ def contours(lines, body):
         cut += cornered(m) if m.body in ("skirt", "hair") else [m]
     hair = [m for m in cut if m.body == "hair"]
     longest = max((size(m.points) for m in hair), default=0)
-    hair = [m for m in hair if size(m.points) > max(190, 0.3 * longest)]
+    skull = [q for m in marks if m.body == "head" for q in m.points]
+    hair = [
+        falling(m, skull, body)
+        for m in hair
+        if size(m.points) > max(190, 0.3 * longest)
+    ]
     solid = [m for m in cut if m.body != "hair"]
     kept = whole(stubs(apart(solid + hair), body), solid, body)
     limbs = [m for m in kept if m.body in ("arm", "leg")]
     return fastened(
         [*(m for m in kept if m not in limbs), *joined(limbs, body, 3 * STEP)]
     )
+
+
+def falling(m, skull, body):
+    """An edge of the hair from the head to its tip, without the turn at the tip."""
+    path = m.points
+    if dist(path[0], body.head) > dist(path[-1], body.head):
+        path = path[::-1]
+    tip = max(range(len(path)), key=lambda i: dist(path[i], body.head))
+    path = path[: tip + 1] if tip > 0.6 * len(path) else path
+    if skull:
+        root = min(skull, key=lambda q: dist(q, path[0]))
+        if 6 < dist(root, path[0]) < 90 and (
+            angle(root, path[0], path[0], inner_end(path, True)) < 70
+        ):
+            path = [root, *path]
+    return replace(m, points=even(path))
 
 
 def fastened(marks):
@@ -526,7 +549,7 @@ def single(path):
 
 
 def strands(lines, outline, body):
-    """A few long strands of every bundle of hair."""
+    """The hairline, and long strands that run from the crown to the end of the hair."""
     paths = [
         path
         for n in lines
@@ -537,46 +560,149 @@ def strands(lines, outline, body):
     face = [q for m in outline if m.body == "face" for q in m.points]
     edge = [m.points for m in outline if m.body in ("hair", "head")]
     radius = max((dist(q, body.head) for path in head for q in path), default=0)
-    on_cap, loose_hair = [], []
+    paths = [path for path in paths if not stray(path, paths, body, radius)]
+    on_cap, falling = [], []
     for path in paths:
         inside = max(dist(q, body.head) for q in path) < 1.12 * radius
-        (on_cap if inside else loose_hair).append(path)
-    chosen = []
-    for group, most, space in (
-        *((g, 3, 32) for g in bundles(on_cap)),
-        *((g, 3, 17) for g in bundles(loose_hair)),
-    ):
-        longest = max(map(size, group))
-        if longest < 110:
-            continue
-        # Small waves of the pencil do not make a strand longer.
-        most_of = 0.64 * max(size(even(path, 48)) for path in group)
-        long = [path for path in group if size(even(path, 48)) >= most_of]
-        picked, hairline = [], False
-        if face and group[0] in on_cap:
+        (on_cap if inside else falling).append(path)
+    chosen, crown, hairlines = [], [], []
+    skull = [q for path in head for q in path]
+    for group in bundles(on_cap):
+        long = longest(group)
+        crown += long
+        if long and face:
             jaw = max(face, key=lambda q: dist(q, body.head))
             first = min(long, key=lambda path: near(jaw, path))
-            hairline = near(jaw, first) < 1.1 * dist(jaw, body.head)
-            picked += [first] if hairline else []
-        while len(picked) < most:
+            if near(jaw, first) < 1.1 * dist(jaw, body.head):
+                hairlines.append(first)
+    if hairlines:
+        chosen.append(Mark("hair", "strand", even(max(hairlines, key=size)), 1.0))
+    hairline = chosen[0].points if chosen else []
+    falls = []
+    for group in bundles(falling):
+        long, picked = longest(group), []
+        clear = [o for o in long if not crosses(o, hairline[2:-2])]
+        long = clear or long
+        while long and len(picked) < 3:
             best = max(
                 long,
                 key=lambda path: (
                     min(apartness(path, [*picked, *edge]), 60) + 0.1 * size(path)
                 ),
             )
-            if apartness(best, [*picked, *edge]) < space:
+            if apartness(best, [*picked, *edge]) < 14:
                 break
             picked.append(best)
-        if not picked and apartness(max(long, key=size), edge) > 14:
-            picked = [max(long, key=size)]
-        chosen += [
-            Mark(
-                "hair", "strand", even(path), ((1.2 if hairline else 0.9), 0.6, 0.8)[i]
-            )
-            for i, path in enumerate(picked)
-        ]
-    return chosen
+        for path, force in zip(picked, (1.25, 0.75, 0.95), strict=False):
+            others = [m.points for m in falls]
+            hair = [o for o in paths if o is not path] or [path]
+            top = skull_top(skull, body) if skull else body.head
+            for bow in (0.28, 0.4, 0.55):
+                start = from_crown(path, crown, (skull, others, radius), body, bow)
+                added = start[: len(start) - len(path)]
+                over = [q for q in added if dist(q, top) > 0.5 * radius]
+                on_face = any(
+                    min(near(q, o) for o in hair) > 26
+                    or sum(near(q, o) < 42 for o in hair) < 3
+                    for q in over
+                )
+                middle = added[len(added) // 3 : 2 * len(added) // 3]
+                if middle and apartness(middle, [skull]) < 14:
+                    continue
+                if not on_face and not crosses([*added, path[0]], hairline[2:-2]):
+                    path = start
+                    break
+            falls.append(Mark("hair", "strand", even(path), force))
+    return chosen + falls
+
+
+def stray(path, paths, body, radius):
+    """Does this strand run alone over the face? Hair on the head has company."""
+    alone = 0
+    for q in path[::2]:
+        if dist(q, body.head) < 0.95 * radius:
+            company = sum(near(q, o) < 50 for o in paths if o is not path)
+            alone = alone + 1 if company < 3 else 0
+            if alone > 1:
+                return True
+    return False
+
+
+def skull_top(skull, body):
+    return max(skull, key=lambda q: q[0] * body.up[0] + q[1] * body.up[1])
+
+
+def longest(group):
+    """The strands that are long in their bundle. Small waves do not add length."""
+    sizes = [size(even(path, 48)) for path in group]
+    if max(sizes) < 110:
+        return []
+    return [
+        path for path, n in zip(group, sizes, strict=True) if n >= 0.64 * max(sizes)
+    ]
+
+
+def from_crown(path, crown, taken, body, bow):
+    """Start a falling strand at the crown, and let it flow into its own start."""
+    outline, others, radius = taken
+    if not outline:
+        return path
+    top = between(skull_top(outline, body), body.head, 0.07)
+    if dist(path[0], body.head) < 0.95 * radius:
+        if near(top, path) < 60:
+            return path
+        start = sweep(top, path, body, bow)
+        low = start[len(start) // 2 :]
+        if others and apartness(low, others) < 14:
+            return path
+        return [*start, *path]
+    best = None
+    for over in crown:
+        over = over[len(over) // 2 :]
+        gap = dist(over[-1], path[0])
+        if gap > 120:
+            continue
+        ahead = inner_end(path, True)
+        turn = angle(over[-4], over[-1], path[0], ahead)
+        if gap > 12:
+            turn = angle(over[-4], over[-1], over[-1], path[0])
+            turn += angle(over[-1], path[0], path[0], ahead)
+        start = [*sweep(top, over, body, bow), *over]
+        space = apartness(start, [outline, *others])
+        if turn > 110 or space < 22:
+            continue
+        cost = gap + turn - 1.5 * min(space, 60)
+        if best is None or cost < best[0]:
+            best = cost, start
+    if best is None:
+        return path
+    return [*best[1], *bridge(best[1], path), *path]
+
+
+def crosses(path, other):
+    """Do two lines cut each other?"""
+
+    def side(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0
+
+    return any(
+        side(a, b, c) != side(a, b, d) and side(c, d, a) != side(c, d, b)
+        for a, b in pairwise(path)
+        for c, d in pairwise(other)
+    )
+
+
+def sweep(top, path, body, bow):
+    """A curve from the crown into the start of a path. It bows away from the centre."""
+    q = path[0]
+    middle = between(top, q, 0.5)
+    out = middle[0] - body.head[0], middle[1] - body.head[1]
+    k = bow * dist(top, q) / (dist(middle, body.head) or 1)
+    side = middle[0] + out[0] * k, middle[1] + out[1] * k
+    return [
+        between(between(top, side, t), between(side, q, t), t)
+        for t in (i / 24 for i in range(24))
+    ]
 
 
 def folds(lines, outline, body):
@@ -647,30 +773,6 @@ def folds(lines, outline, body):
     return kept
 
 
-def combed(marks):
-    """Run a strand on the head into the strand that goes on from it."""
-    marks = list(marks)
-    while True:
-        best = None
-        for i, m in enumerate(marks):
-            for j, n in enumerate(marks):
-                gap = dist(m.points[-1], n.points[0])
-                if i == j or gap > 70:
-                    continue
-                a, b = m.points, n.points
-                turn = angle(inner_end(a, False), a[-1], a[-1], b[0])
-                turn += angle(a[-1], b[0], b[0], inner_end(b, True))
-                if turn < 60 and (best is None or gap + turn < best[0]):
-                    best = gap + turn, i, j
-        if best is None:
-            return marks
-        _, i, j = best
-        a, b = marks[i], marks[j]
-        line = even(a.points + bridge(a.points, b.points) + b.points)
-        marks[i] = replace(a, points=line, force=max(a.force, b.force))
-        del marks[j]
-
-
 def directed(m, body):
     """Draw from the head or the waist outward, and other lines from the top."""
     a, b = m.points[0], m.points[-1]
@@ -704,19 +806,52 @@ def crossings(m, lines, body):
     return spots
 
 
+def accent(m, q, body):
+    """How much the place of a point adds to the weight of its line."""
+    if m.body == "shoe" and m.kind == "contour":
+        return 1.55 if off(q, *body.bones[m.part][0]) < 14 else 1.0
+    if m.body == "face":
+        a = angle(
+            body.head,
+            (body.head[0] - body.up[0], body.head[1] - body.up[1]),
+            body.head,
+            q,
+        )
+        return 1.0 + 0.75 * max(0.0, 1 - a / 75)
+    if m.body in ("arm", "torso") and m.kind == "contour":
+        way = min(dist(q, body.bones[f"arm.{name}"][0][0]) for name in SIDES)
+        return 1.0 + 0.4 * exp(-((way / 80) ** 2))
+    return 1.0
+
+
+def outside(m, marks, body):
+    """Is this the edge of the hair that is farther from the trunk?"""
+    edges = [o for o in marks if o.part == "hair" and o.kind == "contour"]
+
+    def way(o):
+        return sum(off(q, *body.trunk) for q in o.points) / len(o.points)
+
+    return way(m) >= max(map(way, edges)) - 1
+
+
 def pressures(m, spots, marks, body, rng):
     path = m.points
     total = size(path)
     force = FORCE.get((m.body, m.kind), PLEAT) * m.force
     if m.body in ("leg", "shoe"):
         share = body.load[m.part.split(".")[1]]
-        force *= 0.62 + 0.76 * share**6 / (share**6 + (1 - share) ** 6)
+        force *= 0.64 + 0.74 * share**6 / (share**6 + (1 - share) ** 6)
+    edge = m.part == "hair" and m.kind == "contour"
+    if edge and outside(m, marks, body):
+        force *= 1.5
     others = [o.points for o in marks if o is not m]
     bound = m.body in ("hair", "skirt")
     caps = []
     for end in (path[0], path[-1]):
         meets = any(near(end, o) < 32 for o in others)
         caps.append((30, 0.5) if meets and not bound else (90, 0.16))
+    if bound:
+        caps[0] = (50, 0.4)
     bend = turns(path, 4)
     phase = rng.uniform(0, 2 * pi)
     solid = [o.points for o in marks if o.body in ("arm", "torso") and o is not m]
@@ -724,29 +859,32 @@ def pressures(m, spots, marks, body, rng):
     for i, q in enumerate(path):
         if i:
             run += dist(path[i - 1], q)
-        shade = 0.5
+        shade = 0.6
         if m.kind == "contour" and m.part in body.bones:
             a, b = body.bone(m.part, q)
             t = min(1.0, max(0.0, project(q, a, b)[0]))
             c = between(a, b, t)
             d = dist(q, c) or 1
             shade = 0.5 + 0.5 * (0.75 * (q[0] - c[0]) + 0.66 * (q[1] - c[1])) / d
-        over = max((exp(-((dist(q, spot) / 70) ** 2)) for spot in spots), default=0)
         if m.body == "leg":
-            shade = 0.5 + 0.6 * (shade - 0.5)
-        press = force * (0.58 + 0.75 * shade) * (1 + 0.5 * min(1, bend[i] / 50))
-        press *= (1 + 0.55 * over) * (1 + 0.16 * sin(run / 95 + phase))
+            shade = 0.5 + 0.45 * (shade - 0.5)
+        over = max((exp(-((dist(q, spot) / 90) ** 2)) for spot in spots), default=0)
+        press = force * (0.4 + 0.95 * shade) * (1 + 0.5 * min(1, bend[i] / 50))
+        press *= (1 + 0.8 * over) * (1 + 0.2 * sin(run / 95 + phase))
+        press *= accent(m, q, body)
         if m.kind == "strand" and any(near(q, o) < 15 for o in solid):
-            press *= 0.4
+            press *= 0.5
         flat.append((run, press))
     out = []
     for run, press in calm(flat, 12):
+        if press > 0.7:
+            press = 1 - 0.3 * exp((0.7 - press) / 0.3)
         for way, (reach, least) in zip((run, total - run), caps, strict=True):
             reach = min(reach, 0.36 * total)
             press *= (
                 least + (1 - least) * sin(pi / 2 * min(1, max(0, way) / reach)) ** 0.9
             )
-        out.append(min(1.0, press) ** 0.8)
+        out.append(press)
     if bound:
         # The tip of the hair and the edge of the skirt leave the paper.
         n = min(len(out) - 1, 12)
@@ -781,11 +919,11 @@ def draw(m, spots, marks, body, seed):
     return Stroke(tuple(samples))
 
 
-def chosen(lines, p, s):
+def chosen(lines, p, s, build=FLAT):
     """The strokes of the loose drawing, in the order the hand draws them."""
-    body = Body(p, s)
+    body = Body(p, s, build)
     outline = contours(lines, body)
-    hair = combed(strands(lines, outline, body))
+    hair = strands(lines, outline, body)
     marks = [*outline, *inners(lines), *hair, *folds(lines, outline, body)]
     marks = [
         directed(replace(m, points=calm(m.points, 2 if m.body == "hand" else 5)), body)
@@ -805,14 +943,18 @@ def chosen(lines, p, s):
 
 
 def plan(
-    lines: tuple[Line, ...], p: Pose, s: Stance, seed: int = 42
+    lines: tuple[Line, ...],
+    p: Pose,
+    s: Stance,
+    seed: int = 42,
+    build: Build = FLAT,
 ) -> tuple[tuple[str, str, Stroke], ...]:
     """The strokes of the loose drawing, each with the part and the kind it shows."""
     lines = [
         replace(line, points=tuple((x * S, y * S) for x, y in line.points))
         for line in lines
     ]
-    marks, body = chosen(lines, p, s)
+    marks, body = chosen(lines, p, s, build)
     return tuple(
         (
             "hand" if m.body == "hand" else m.part,
@@ -823,7 +965,13 @@ def plan(
     )
 
 
-def loose(lines: tuple[Line, ...], p: Pose, s: Stance, seed: int = 42) -> Recording:
+def loose(
+    lines: tuple[Line, ...],
+    p: Pose,
+    s: Stance,
+    seed: int = 42,
+    build: Build = FLAT,
+) -> Recording:
     """A loose drawing of the figure these lines come from."""
-    strokes = tuple(stroke for _, _, stroke in plan(lines, p, s, seed))
+    strokes = tuple(stroke for _, _, stroke in plan(lines, p, s, seed, build))
     return Recording(tuple(n * S for n in p.size), strokes, DIAMETER, seed)
