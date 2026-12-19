@@ -211,6 +211,102 @@ def test_a_shadow_on_the_body_has_no_crumbs(name):
         assert lost.histogram()[255] < 0.004 * inner.histogram()[255]
 
 
+def on_the_sheet(body, sun):
+    """The light on the figure as the sheet shows it, 0 to 255."""
+    x, size = volume_study.ROOM[0], body.size
+    page = volume_study.lit_view(body, sun).crop((x, 0, x + size[0], size[1]))
+    low, high = 0x14, 0xFB
+    return page.getchannel("R").point(lambda v: (v - low) * 255 / (high - low))
+
+
+def crossings(area, shadow):
+    """Steps between shadow and light along rows and columns, inside of an area.
+
+    A clean edge in any direction has as many steps as its box. Teeth add steps.
+    """
+    found = 0
+    for dx, dy in ((1, 0), (0, 1)):
+        moved = [ImageChops.offset(im, dx, dy) for im in (area, shadow)]
+        both = ImageChops.darker(area, moved[0])
+        found += count(ImageChops.darker(both, ImageChops.difference(shadow, moved[1])))
+    return found
+
+
+def roughness(body, sun, *names):
+    """(length of the edges of the shadows on these parts, its ratio to smooth ones)"""
+    sx, sy, sz = light.sunlight(sun)
+    channels = dict(zip("xyz", body.normal.split(), strict=True))
+    free = volume.calc(
+        lambda i: (
+            64
+            + 191.25 * (i.x * sx + i.y * sy + i.z * sz - 127.5 * (sx + sy + sz)) / 127.5
+        ),
+        **channels,
+    )
+    seen = on_the_sheet(body, sun)
+    shadow = volume.calc(
+        lambda i: (i.free - i.seen) * 2 > i.free - 64, free=free, seen=seen
+    )
+    shadow = shadow.point(lambda v: 255 * v).convert("L")
+    bright = volume.calc(lambda i: i.free > 84, free=free).point(lambda v: 255 * v)
+    part = body.part.point(number_is(*names))
+    area = ImageChops.darker(part, bright.convert("L")).filter(ImageFilter.MinFilter(9))
+    smooth = shadow.filter(ImageFilter.BoxBlur(5)).point(lambda v: 255 * (v > 127))
+    length = crossings(area, shadow)
+    return length, length / max(crossings(area, smooth), 1)
+
+
+@pytest.mark.parametrize(
+    ("name", "side", "parts"),
+    [
+        ("late", "左上", ["skirt"]),
+        ("late", "左上", ["torso"]),
+        ("late", "左上", ["left.thigh"]),
+        ("late", "正上", ["skirt"]),
+        ("looking", "正上", ["left.thigh", "right.thigh"]),
+        ("quiet", "正上", ["left.thigh", "right.thigh"]),
+    ],
+)
+def test_the_edge_of_a_shadow_on_the_sheet_is_a_clean_line(name, side, parts):
+    length, ratio = roughness(figure(name), volume_study.SUNS[side], *parts)
+    assert length > 60
+    assert ratio < 1.05
+
+
+def test_the_shadow_of_the_skirt_crosses_the_thigh_in_a_straight_line():
+    body = figure("late")
+    image = light.shade(body, volume_study.SUNS["左上"])
+    thigh = body.part.point(number_is("left.thigh"))
+    ends = []
+    for y in range(1725, 1800):
+        xs = [x for x in range(905, 1030) if thigh.getpixel((x, y))]
+        row = [image.getpixel((x, y)) for x in xs]
+        dark = (i for i in range(8, len(row)) if max(row[i : i + 6]) <= 66)
+        i = next(dark, None)
+        if i is None or row[i - 6] < 90:
+            continue
+        # Where the light falls below the middle, between two pixels.
+        middle = (64 + row[i - 6]) / 2
+        j = next(j for j in range(i, -1, -1) if row[j] > middle)
+        ends.append(xs[j] + (row[j] - middle) / (row[j] - row[j + 1]))
+    assert len(ends) > 40
+    for k in range(7, len(ends) - 7):
+        assert ends[k] == pytest.approx(sum(ends[k - 7 : k + 8]) / 15, abs=0.3)
+
+
+def test_the_rim_of_the_skirt_throws_no_stripe_on_the_thigh_before_it():
+    body = figure("wind")
+    sun = volume_study.SUNS["左上"]
+    image = light.shade(body, sun)
+    spots = [
+        (image.getpixel((x, y)), 64 + 191 * toward(n, sun))
+        for x, y, n in listed(body, ["left.thigh"], 5)
+        if y < 1690 and toward(n, sun) > 0.2
+    ]
+    assert len(spots) > 500
+    assert sum(seen < (64 + free) / 2 for seen, free in spots) < 0.01 * len(spots)
+
+
 def test_no_light_leaks_along_the_edge_of_a_part_in_the_shadow():
     body = figure("waiting")
     image = light.shade(body, (0.5, 0.78, 0.38))

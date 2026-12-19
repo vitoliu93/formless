@@ -350,6 +350,12 @@ def test_locks_beside_the_body_have_the_number_of_the_hair(name):
     assert share / len(strands) > 0.75
 
 
+def least_for(name):
+    """In the crouch a thigh comes out from under the skirt. That overlap has two
+    answers, and an outline does not tell where one ends."""
+    return 0.9 if name == "laces" else 0.95
+
+
 @pytest.mark.parametrize("name", [*INTENTS, *POSES])
 def test_order_of_the_parts_is_the_order_in_the_drawing(name):
     s = posed(name)
@@ -357,19 +363,18 @@ def test_order_of_the_parts_is_the_order_in_the_drawing(name):
     total, agreed, open_ = (sum(r[i] for r in results) for i in (0, 1, 3))
     assert total > 10000
     assert open_ < total
-    # In the crouch a thigh comes out from under the skirt. That overlap has two
-    # answers, and an outline does not tell where one ends.
-    least = 0.9 if name == "laces" else 0.95
-    assert agreed / total >= least, [r[2] for r in results]
+    assert agreed / total >= least_for(name), [r[2] for r in results]
 
 
 @pytest.mark.parametrize("build", [b for b in BUILDS if b != "standard"])
-@pytest.mark.parametrize("name", ["wind", "late", "akimbo"])
+@pytest.mark.parametrize("name", ["wind", "late", "akimbo", "laces"])
 def test_order_holds_for_other_builds(name, build):
     s = posed(name, BUILDS[build])
     results = [agreement(s, BUILDS[build], yaw) for yaw in YAWS]
-    total, agreed = (sum(r[i] for r in results) for i in (0, 1))
-    assert agreed / total >= 0.95, [r[2] for r in results]
+    total, agreed, open_ = (sum(r[i] for r in results) for i in (0, 1, 3))
+    assert total > 10000
+    assert open_ < total
+    assert agreed / total >= least_for(name), [r[2] for r in results]
 
 
 @pytest.mark.parametrize(("name", "yaw"), [("wind", 0), ("akimbo", 0), ("hope", 180)])
@@ -398,6 +403,23 @@ def test_hair_and_skirt_have_their_own_numbers_and_follow_head_and_pelvis(name, 
     for at in level[::10]:
         if abs(at[0] - middle) > 0.2 * (max(xs) - min(xs)):
             assert normal_at(body, at)[0] * (at[0] - middle) > 0
+
+
+@pytest.mark.parametrize("name", ["wind", "looking"])
+def test_the_skirt_has_no_bump_where_the_hem_has_waves(name):
+    body = volume.solid(posed(name))
+    skirt = body.part.point(number_is("skirt"))
+    x0, y0, x1, y1 = skirt.getbbox()
+    side, low = (x1 - x0) // 5, (y1 - y0) // 5
+    steps = [
+        abs(body.depth.getpixel((x, y)) - body.depth.getpixel((x, y - 8)))
+        for x in range(x0 + side, x1 - side, 3)
+        for y in range(y1 - low, y1, 2)
+        if skirt.getpixel((x, y)) and skirt.getpixel((x, y - 8))
+    ]
+    assert len(steps) > 1000
+    limit = {"wind": 0.1, "looking": 0.015}[name]
+    assert sum(step > 6 for step in steps) < limit * len(steps)
 
 
 def test_a_new_camera_turns_the_volume_and_leaves_the_joints():

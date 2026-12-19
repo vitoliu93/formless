@@ -27,7 +27,8 @@ THICK = {
 """How far each part goes back from its front. The depth image holds only the front."""
 JOINT = 45
 """Two parts of one limb throw no shadow on each other nearer than this."""
-STEP = 1
+SOFT = 2
+"""Pixels on each side of the edge of a part that throws a shadow."""
 EDGE = 4.0
 """Beyond this depth a ray is fully in or out of the shadow."""
 SLOPE = 0.25
@@ -61,14 +62,21 @@ def limb(part: str) -> int:
     return sorted({kind_of(p) for p in PARTS}).index(kind_of(part))
 
 
-def behind(solid: Solid, size, box=None) -> Image:
-    """Z of the back of each part. Its edge, where the front turns away, is thin."""
+def behind(solid: Solid, size, box=None, tube=0.2) -> Image:
+    """Z of the back of each part. Its edge, where the front turns away, is thin.
+
+    `tube` is the thickness of the edge of the skirt, as a share of its full one.
+    """
 
     def small(image):
         return image.resize(size, Pictures.Resampling.NEAREST, box)
 
     return calc(
-        lambda i: i.z - i.thick * i.max(i.out / 127.5 - 1, 0.2),
+        lambda i: i.z - i.thick * i.max(i.out / 127.5 - 1, i.least),
+        least=calc(
+            lambda i: 0.2 + (tube - 0.2) * (i.part == PARTS["skirt"]),
+            part=small(solid.part),
+        ),
         z=small(solid.depth),
         thick=small(solid.part).point(table(lambda p: THICK[p.partition(".")[2] or p])),
         out=small(solid.normal.getchannel("B")),
@@ -188,8 +196,7 @@ def seen_shadow(solid, box, sun: Sun, z, own, joined, skip) -> Image:
     sx, sy, sz = sun
     size = w, h = z.size
     dark = Pictures.new("F", size, -EDGE)
-    level = hypot(sx, sy)
-    if level < 1e-3:
+    if hypot(sx, sy) < 1e-3:
         return dark
     throws = table(lambda p: 0 if p in skip or p == "hair" and skip else mass(p))
     part = solid.part.resize(size, Pictures.Resampling.NEAREST, box)
@@ -199,24 +206,62 @@ def seen_shadow(solid, box, sun: Sun, z, own, joined, skip) -> Image:
     thrower = ImageChops.darker(thrower, body)
     if not thrower.getbbox():
         return dark
-    back = behind(solid, size, box)
+    # The skirt is a tube around the legs, so no light comes past its edge.
+    back = behind(solid, size, box, 1.0)
     low, high = solid.depth.crop(box).getextrema()
     reach = high - low + max(THICK.values())
-    for k in range(1, int(hypot(*size) / STEP)):
-        dx, dy = round(k * STEP * sx / level), round(-k * STEP * sy / level)
-        # The length of the ray up to the pixel itself, so that steps leave no teeth.
-        t = (dx * sx - dy * sy) / level**2
+    # How far a pixel is inside of the throwers, so that their edge is a clean line.
+    inside = thrower.point(lambda v: 255 * (v > 0))
+    inside = calc(
+        lambda i: (i.share / 255 - 0.5) * (2 * SOFT + 1),
+        share=inside.filter(ImageFilter.BoxBlur(SOFT)).convert("F"),
+    )
+    # Just outside of its edge a thrower goes on with the same depth.
+    grow = ImageFilter.MaxFilter(2 * SOFT + 1)
+    far = calc(lambda i: i.z - (i.part == 0) * 1e6, z=z, part=thrower).filter(grow)
+    front = calc(
+        lambda i: i.z * (i.part > 0) + i.far * (i.part == 0),
+        z=z,
+        far=far,
+        part=thrower,
+    )
+    rear = calc(lambda i: -i.z - (i.part == 0) * 1e6, z=back, part=thrower).filter(grow)
+    back = calc(
+        lambda i: i.z * (i.part > 0) - i.far * (i.part == 0),
+        z=back,
+        far=rear,
+        part=thrower,
+    )
+    other = calc(
+        lambda i: i.part + (i.part == 0) * i.grown,
+        part=thrower,
+        grown=thrower.filter(grow),
+    )
+    most = max(abs(sx), abs(sy))
+    for k in range(1, max(size)):
+        t = k / most
+        across, down = t * sx, -t * sy
+        dx, dy = round(across), round(down)
         if abs(dx) >= w or abs(dy) >= h or abs(t * sz) > reach:
             break
         here = max(0, -dx), max(0, -dy), min(w, w - dx), min(h, h - dy)
         there = here[0] + dx, here[1] + dy, here[2] + dx, here[3] + dy
+        part_size = here[2] - here[0], here[3] - here[1]
+        move = 1, 0, here[0] + across, 0, 1, here[1] + down
+        edge = inside.transform(
+            part_size,
+            Pictures.Transform.AFFINE,
+            move,
+            Pictures.Resampling.BILINEAR,
+            fillcolor=-EDGE,
+        )
 
         def formula(i, near=t < JOINT, rise=t * sz):
             met = (i.other > 0) * (i.other != i.own)
             if near:
                 met = met * (i.limb != i.joined)
             deep = i.min(i.front - i.z - rise - 2, i.z + rise - i.back)
-            return i.max(i.dark, met * deep - (1 - met) * EDGE)
+            return i.max(i.dark, met * i.min(deep, i.edge) - (1 - met) * EDGE)
 
         lit = calc(
             formula,
@@ -224,9 +269,10 @@ def seen_shadow(solid, box, sun: Sun, z, own, joined, skip) -> Image:
             z=z.crop(here),
             own=own.crop(here),
             joined=joined.crop(here),
-            other=thrower.crop(there),
+            edge=edge,
+            other=other.crop(there),
             limb=joined.crop(there),
-            front=z.crop(there),
+            front=front.crop(there),
             back=back.crop(there),
         )
         dark.paste(lit, here[:2])

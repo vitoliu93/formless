@@ -80,13 +80,13 @@ def roomy(body: Solid) -> Solid:
 
 
 def lit_view(body: Solid, sun) -> Image.Image:
-    body = roomy(body)
-    page = Image.new("RGB", body.size, PAPER)
-    shadow = cast(body, sun).point(lambda v: v * 0.55)
+    wide = roomy(body)
+    page = Image.new("RGB", wide.size, PAPER)
+    shadow = cast(wide, sun).point(lambda v: v * 0.55)
     page.paste("#6d7474", (0, 0), shadow)
-    page.paste(
-        ImageOps.colorize(shade(body, sun), "#14181c", "#fbf8ee"), (0, 0), body.mask
-    )
+    # The wide page keeps only the images. The light needs the whole parts too.
+    lit = ImageOps.colorize(shade(body, sun), "#14181c", "#fbf8ee")
+    page.paste(lit, (ROOM[0], 0), body.mask)
     return page
 
 
