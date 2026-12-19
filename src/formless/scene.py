@@ -61,9 +61,9 @@ def _unit(x, y, z):
 
 
 LIGHTS = {
-    "backlit": Light(_unit(0.3, 0.5, -0.8), "#ffc880", "#c4877a", "#5e4638", 0.1),
-    "overcast": Light(_unit(0.1, 0.9, 0.4), "#d8d8d8", "#b4bcc2", "#8d8f89", 0.9),
-    "side": Light(_unit(-0.85, 0.4, 0.34), "#ecd8b4", "#9ab0c4", "#8a7454", 0.25),
+    "backlit": Light(_unit(0.3, 0.5, -0.8), "#ffe6a6", "#c4877a", "#5e4638", 0.1),
+    "overcast": Light(_unit(0.1, 0.9, 0.4), "#dcdedd", "#b4bcc2", "#8d8f89", 0.9),
+    "side": Light(_unit(-0.85, 0.4, 0.34), "#f7e8c4", "#93b1cc", "#8a7454", 0.25),
 }
 
 LABELS = {"backlit": "逆光", "overcast": "阴天", "side": "侧光"}
