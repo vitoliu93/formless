@@ -64,8 +64,8 @@ CLOSE = replace(
 )
 SET_OUT = Intent(
     Stance(
-        640,
-        ((-3.05, 9.04), (-3.05, 9.04)),
+        710,
+        ((-5.23, 7.84), (-5.23, 7.84)),
         (0, -3, -8, -10),
         0,
         -2,
@@ -76,17 +76,32 @@ SET_OUT = Intent(
     look=84,
     view=0,
 )
-MID_WAY = replace(
+STEP_LEFT = replace(
     SET_OUT,
     body=replace(
         SET_OUT.body,
-        hip_x=530,
-        legs=((-19.38, 6.74), (7.11, 20.18)),
+        hip_x=650,
+        legs=((-15.63, 7.17), (-3.06, 17.71)),
         spine=(-2, -5, -10, -10),
         arms=((20, 8, 4), (-24, -36, -36)),
     ),
 )
-ARRIVED = replace(SET_OUT, body=replace(SET_OUT.body, hip_x=430))
+STEP_RIGHT = replace(
+    STEP_LEFT,
+    body=replace(
+        STEP_LEFT.body,
+        hip_x=530,
+        legs=((-3.06, 17.71), (-15.63, 7.17)),
+        arms=((-24, -36, -36), (20, 8, 4)),
+    ),
+)
+STEP_LEFT_2 = replace(STEP_LEFT, body=replace(STEP_LEFT.body, hip_x=410))
+ARRIVED = replace(SET_OUT, body=replace(SET_OUT.body, hip_x=350))
+STROLL_0 = replace(SET_OUT, look=49, view=35)
+STROLL_1 = replace(STEP_LEFT, look=49, view=35)
+STROLL_2 = replace(STEP_RIGHT, look=49, view=35)
+STROLL_3 = replace(STEP_LEFT_2, look=49, view=35)
+STROLL_4 = replace(ARRIVED, look=49, view=35)
 HAIL = replace(
     HANG,
     body=replace(HANG.body, arms=((-6, -2, -2), (0, 180, 180)), pitch=4),
@@ -120,8 +135,17 @@ MOVES: dict[str, tuple[Key, ...]] = {
     ),
     "walk": (
         Key(SET_OUT, 0, 0.2),
-        Key(MID_WAY, 1.5, 0, "left"),
-        Key(ARRIVED, 2.8, 0.5, "right"),
+        Key(STEP_LEFT, 1.3, 0, "left"),
+        Key(STEP_RIGHT, 2.4, 0, "right"),
+        Key(STEP_LEFT_2, 3.5, 0, "left"),
+        Key(ARRIVED, 4.6, 0.4, "right"),
+    ),
+    "stroll": (
+        Key(STROLL_0, 0, 0.2),
+        Key(STROLL_1, 1.3, 0, "left"),
+        Key(STROLL_2, 2.4, 0, "right"),
+        Key(STROLL_3, 3.5, 0, "left"),
+        Key(STROLL_4, 4.6, 0.4, "right"),
     ),
     "hail": (
         Key(HANG, 0, 0.2),
@@ -143,6 +167,7 @@ LABELS: dict[str, str] = {
     "fold": "抱起双臂",
     "stride": "迈步",
     "walk": "向前走",
+    "stroll": "斜向走",
     "hail": "侧举招手",
     "mull": "托腮沉思",
 }
