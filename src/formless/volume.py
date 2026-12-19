@@ -72,6 +72,13 @@ class Solid:
 
 
 @dataclass(frozen=True)
+class Figure(Solid):
+    """A solid that also keeps its round parts, with those that others hide."""
+
+    parts: tuple
+
+
+@dataclass(frozen=True)
 class Rod:
     """A round rod. `radius` is its thickness in depth, `wide` its drawn width."""
 
@@ -750,4 +757,5 @@ def solid(s: Stance, build: Build = FLAT, yaw: float = 0) -> Solid:
         if item.part == "head":
             canvas.part_hair(s)
     canvas.fill_rims(inside, [*under, *over])
-    return Solid(mask.size, mask, *canvas.picture(inside, mask.size))
+    parts = tuple(item for item in (*under, *over) if item.part != "pelvis")
+    return Figure(mask.size, mask, *canvas.picture(inside, mask.size), parts)
