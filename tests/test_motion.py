@@ -39,6 +39,21 @@ def joints(name, build="standard"):
     return [solve(s, BUILDS[build]) for s in played(name, build)]
 
 
+def sized(keys, build):
+    """The keys with the travel of the pelvis in the size of the legs of this build."""
+    size = sum(BUILDS[build].leg) / sum(FLAT.leg)
+    start = keys[0].intent.body.hip_x
+    return [
+        replace(
+            k.intent,
+            body=replace(
+                k.intent.body, hip_x=start + size * (k.intent.body.hip_x - start)
+            ),
+        )
+        for k in keys
+    ]
+
+
 def spans(name):
     """Each key with the first and the last frame in which it stands."""
     return [(k, round(k.at * 30), round((k.at + k.hold) * 30)) for k in MOVES[name]]
@@ -74,8 +89,9 @@ def test_the_movement_is_made_on_every_build(name, build):
 
 @pytest.mark.parametrize(("name", "build"), CASES)
 def test_the_key_frames_are_the_figures_of_stand(name, build):
-    for key, start, _ in spans(name):
-        want = solve(stand(key.intent, build=BUILDS[build]), BUILDS[build])
+    ideal = sized(MOVES[name], build)
+    for intent, (_, start, _) in zip(ideal, spans(name), strict=True):
+        want = solve(stand(intent, build=BUILDS[build]), BUILDS[build])
         got = joints(name, build)[start]
         assert max(dist(want[k], got[k]) for k in want) <= 0.5
 
@@ -196,6 +212,43 @@ def test_a_step_lifts_one_foot_while_the_other_one_carries(name, build):
 def test_the_weight_changes_from_one_foot_to_the_other():
     steps = [k.step for k in MOVES["stride"]]
     assert {"left", "right"} <= set(steps)
+
+
+@pytest.mark.parametrize("build", BUILDS)
+def test_the_pelvis_travels_in_the_size_of_the_legs(build):
+    size = sum(BUILDS[build].leg) / sum(FLAT.leg)
+    keys = MOVES["walk"]
+    frames = played("walk", build)
+    assert len({k.intent.body.hip_x for k in keys}) == 3
+    assert frames[0].hip_x == keys[0].intent.body.hip_x
+    for key, start, _ in spans("walk"):
+        far = key.intent.body.hip_x - keys[0].intent.body.hip_x
+        assert frames[start].hip_x - frames[0].hip_x == pytest.approx(size * far)
+    # The check measures with the same keys. Frames of another size do not pass.
+    row = [replace(s, hip_x=s.hip_x - 0.6 * (i > 60)) for i, s in enumerate(frames)]
+    assert any("姿态相差 0.6" in f for f in check(row, keys, build=BUILDS[build]))
+
+
+@pytest.mark.parametrize("build", BUILDS)
+def test_the_walk_takes_both_feet_forward(build):
+    row, leg = joints("walk", build), sum(BUILDS[build].leg)
+    first, last = row[0], row[-1]
+    toe, heel = first["left.toe"], first["left.heel"]
+    ahead = [(a - b) / dist(toe, heel) for a, b in zip(toe, heel, strict=True)]
+
+    def far(p):
+        return sum(a * c for a, c in zip(p, ahead, strict=True))
+
+    front = max(far(first[f"{side}.ankle"]) for side in SIDES)
+    for side in SIDES:
+        assert far(last[f"{side}.ankle"]) - front >= 0.3 * leg
+    assert far(last["pelvis"]) - far(first["pelvis"]) >= 0.3 * leg
+    assert [k.step for k in MOVES["walk"]] == [None, "left", "right"]
+    # The body never goes back by more than a sway.
+    best = far(first["head"])
+    for p in row:
+        best = max(best, far(p["head"]))
+        assert far(p["head"]) >= best - 0.02 * leg
 
 
 # Keys that are refused
@@ -485,10 +538,14 @@ def test_steady_puts_the_mass_over_the_one_foot_that_stands():
 
 
 def test_the_movements_that_must_exist():
-    assert {"touch", "fold", "stride"} <= set(MOVES)
-    assert len(MOVES) >= 5
+    assert {"touch", "fold", "stride", "walk"} <= set(MOVES)
+    assert len(MOVES) >= 6
     assert LABELS.keys() == MOVES.keys() and all(LABELS.values())
-    own = [k.intent for n in set(MOVES) - {"touch", "fold", "stride"} for k in MOVES[n]]
+    own = [
+        k.intent
+        for n in set(MOVES) - {"touch", "fold", "stride", "walk"}
+        for k in MOVES[n]
+    ]
     assert any(i.tilt or i.spread != (0, 0) for i in own)
     assert [k.intent.left.place for k in MOVES["touch"]] == ["free", "brow", "free"]
     assert MOVES["touch"][1].hold > 0
