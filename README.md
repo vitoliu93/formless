@@ -147,3 +147,7 @@ uv run formless-stances --waiting --figures
 ## 迟了 · 写意稿
 
 运行 `uv run python -m formless.late_free`。打开 `output/late-free/pair.png` 对比精修稿和写意稿。每次调用 `line` 画一笔，首个参数逐点指定笔压，0 表示提笔，9 表示满压。
+
+## 许可
+
+代码按 [MIT 许可](LICENSE) 发布。附带的 2B 铅笔预设是 CC0。
