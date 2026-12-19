@@ -681,10 +681,20 @@ def figure(
         root = origin[0] / thick, origin[1] / thick
         parts, _ = arm(scaled(side, 1 / thick), root, ahead, rests)
         palm, seams = hand(scaled(side, 1 / palm_by), ahead, rests)
-        return (
-            [*(sized(part, thick) for part in parts[:2]), sized(palm, palm_by)],
-            [sized(line, palm_by) for line in seams],
-        )
+        palm, seams = sized(palm, palm_by), [sized(line, palm_by) for line in seams]
+        # A hand may reach the ground, but the fingers do not go into it.
+        low, wrist_y = max(y for _, y in palm), side.wrist[1]
+        if low > GROUND > wrist_y:
+            by = (GROUND - wrist_y) / (low - wrist_y)
+            palm, *seams = (
+                [
+                    (x, wrist_y + (y - wrist_y) * (by if y > wrist_y else 1))
+                    for x, y in o
+                ]
+                for o in (palm, *seams)
+            )
+        outlines = [*(sized(part, thick) for part in parts[:2]), palm]
+        return [[(x, min(y, GROUND)) for x, y in o] for o in outlines], seams
 
     ahead = forward(p.left)
     slim = scaled(p.left, 1 / thick), scaled(p.right, 1 / thick)
@@ -978,6 +988,7 @@ def figure(
         # Arm parts that go behind a thigh. They go behind the skirt on it as well.
         tucked = set()
         hides_tail = blank
+        joints_of = dict(hides)
 
         def bury(m, n, box, piece, gain, lift):
             """Hide this piece of part m behind part n."""
@@ -992,6 +1003,8 @@ def figure(
             spot.paste(piece, box[:2])
             spot = ImageChops.darker(spot, (cores if joint_below else areas)[n])
             hides[key] = ImageChops.lighter(hides[key], spot)
+            if unit == other and kind in ("arm", "leg"):
+                joints_of[key] = ImageChops.lighter(joints_of[key], spot)
             if kind == "tail" and other in ("trunk", "head"):
                 hides_tail = ImageChops.lighter(hides_tail, spot)
             if not one_mass(unit, other) or gain > lift:
@@ -1128,10 +1141,13 @@ def figure(
     # The light stays at the same side of the picture when the figure is mirrored.
     light = -0.6 if flip else 0.6
 
-    def trace(pts, closed, covers, weight, clip=None, joins=False):
+    def trace(pts, closed, covers, weight, clip=None, joins=False, joint=None):
         # From behind, a short piece of the jaw under the hair reads as a dash too.
         least = 11 if behind_head and pts is profile else 7
         pts = resample(pts, 5.0, closed)
+        # A hand that points straight at the viewer has no length in the picture.
+        if not pts:
+            return
         m = len(pts)
         area = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1]))
         turn = 1 if area > 0 else -1
@@ -1163,19 +1179,29 @@ def figure(
                         run += 1
                     if 4 <= run < 6:
                         marks[i] = (*pts[i], 0.76)
+        if joint:
+            # A short piece of an arm or a leg that runs on from its next part is no
+            # stray dash. Without it the hand or the foot hangs in the air.
+            ends = [
+                not mark and hidden(q, (joint,))
+                for mark, q in zip(marks, pts, strict=True)
+            ]
         if closed:
             if None in marks:
                 k = marks.index(None)
                 marks = marks[k:] + marks[:k]
+                if joint:
+                    ends = ends[k:] + ends[:k]
             else:
                 marks.append(marks[0])
         run = []
-        for mark in marks + [None]:
+        for i, mark in enumerate(marks + [None]):
             if mark:
                 run.append(mark)
             else:
+                runs_on = joint and (ends[i % m] or ends[i - len(run) - 1])
                 # A short piece of a covered outline reads as a stray dash.
-                if not (sort and closed and len(run) < least):
+                if runs_on or not (sort and closed and len(run) < least):
                     emit(run, weight)
                 run = []
 
@@ -1213,6 +1239,9 @@ def figure(
     if sort:
         # A shoulder needs its line where it stands out against the hair.
         beside_hair = ImageChops.subtract(cover(tail), hides_tail)
+        # At the edge of the body the arm draws the line, for it covers the body there.
+        inside = resized(cover([torso, neck]), -3)
+        shoulder_mask = ImageChops.darker(ImageChops.darker(joint, inside), cap)
         shoulder_mask = ImageChops.subtract(shoulder_mask, beside_hair)
     for g, (weight, parts, lines) in enumerate(groups):
         if veil:
@@ -1250,7 +1279,14 @@ def figure(
                 covers += (shoulder_mask,)
             if behind and parts is over and i == 0 and not sort:
                 covers += (cover(behind[-1:]),)
-            trace(part, True, covers, weight, joins=id(part) in nearer and not sort)
+            trace(
+                part,
+                True,
+                covers,
+                weight,
+                joins=id(part) in nearer and not sort,
+                joint=joints_of.get(id(part)) if sort else None,
+            )
             if part is near[0] or part is far[0]:
                 origin, elbow = (
                     (p.right.shoulder, p.right.elbow)
