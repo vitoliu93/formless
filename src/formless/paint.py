@@ -147,7 +147,7 @@ def _binary() -> Path:
 def _timeout(painting: Painting) -> float:
     """Seconds allowed: a minute, plus time for every pixel the brush visits.
 
-    A full background visits 4.8e9 pixels and takes about 2.7 ns for each on a
+    A full background visits 4.8e9 pixels and takes 3 to 4 ns for each on a
     busy 12-core Mac. 50 ns leaves room for a machine many times slower.
     """
     visits = 0.0
