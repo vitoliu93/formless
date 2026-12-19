@@ -1,4 +1,4 @@
-"""Arms that meet: how far they are apart, and how to fold them."""
+"""Arms that meet: how far they are apart, and how to clasp them."""
 
 import itertools
 from dataclasses import replace

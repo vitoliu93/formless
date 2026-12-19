@@ -16,11 +16,11 @@ from formless.standing import checked_pose, load_stance, solve_contact
 
 FLAT_FAULTS = {
     "waiting": [],
-    "looking": ["左前臂穿过躯干"],
+    "looking": ["左上臂穿过躯干", "左前臂穿过躯干"],
     "wind": [],
-    "quiet": ["右前臂穿过躯干"],
-    "hope": [],
-    "late": ["左前臂穿过躯干", "左手穿过躯干", "右前臂穿过躯干"],
+    "quiet": ["右上臂穿过躯干", "右前臂穿过躯干"],
+    "hope": ["右上臂穿过躯干"],
+    "late": ["左前臂穿过躯干", "左手穿过躯干", "右上臂穿过躯干", "右前臂穿过躯干"],
 }
 
 

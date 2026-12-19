@@ -133,6 +133,8 @@ ARM_BONES = (
     ("手", "wrist", "hand", 5),
 )
 LEG_BONES = (("大腿", "hip", "knee", 26), ("小腿", "knee", "ankle", 16))
+SOCKET = 1 / 3
+"""The share of the upper arm, from the shoulder, that may lie inside the trunk."""
 OVERLAP = 0.6
 """Two bones pass through each other below this share of their summed radii."""
 
@@ -201,6 +203,11 @@ def audit(points, build: Build = FLAT, skin=4) -> list[str]:
         knee = [k - m for k, m in zip(leg[1], mix(leg[0], leg[2], 0.5), strict=True)]
         if ahead[0] * knee[0] + ahead[2] * knee[2] < -skin * dist(leg[2], toe):
             found.append(f"{label}膝反折")
+        spine = [points[k] for k in ("pelvis", "waist", "chest")]
+        rest = mix(arm[0], arm[1], SOCKET), arm[1]
+        near = min(span(*rest, a, b) for a, b in itertools.pairwise(spine))
+        if near < build.trunk - SOLE:
+            found.append(f"{label}上臂穿过躯干")
         for name, a, b in (("前臂", arm[1], arm[2]), ("手", arm[2], arm[3])):
             deep, part = min(gap(points, mix(a, b, i / 8), build) for i in range(1, 9))
             if deep < -skin:
