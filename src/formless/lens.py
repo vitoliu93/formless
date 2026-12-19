@@ -40,17 +40,27 @@ def pivot(points) -> Spot:
     )
 
 
-def shot(stance, yaw: float, build: Build = FLAT):
-    """The same figure from a camera that went `yaw` degrees toward picture right."""
+def shot(stance, yaw: float, build: Build = FLAT, *, about: Spot | None = None):
+    """The same figure from a camera that went `yaw` degrees toward picture right.
+
+    `about` is the axis on the ground, (x, z). All frames of a movement need the same
+    one. Without it the axis is the centre of this figure.
+    """
     if not isfinite(yaw):
         raise ValueError("yaw 需要有限的角度")
+    if about is not None and not all(map(isfinite, about)):
+        raise ValueError("about 需要有限的坐标")
     yaw = (yaw + 180) % 360 - 180
     if not yaw:
         return stance
     points = solve(stance, build)
-    x, z = pivot(points)
+    x, z = about or pivot(points)
     px, _, pz = points["pelvis"]
     a = radians(yaw)
     hip_x = x + (px - x) * cos(a) - (pz - z) * sin(a)
     # The breeze is read from the angles in the picture, so fix it before the turn.
-    return replace(spin(stance, yaw, build), hip_x=hip_x, breeze=gust(stance))
+    seen = replace(spin(stance, yaw, build), hip_x=hip_x, breeze=gust(stance))
+    if about is None:
+        return seen
+    hip_z = z + (px - x) * sin(a) + (pz - z) * cos(a)
+    return replace(seen, depth=replace(seen.depth, hip_z=hip_z))

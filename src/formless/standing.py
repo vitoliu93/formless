@@ -20,12 +20,18 @@ from pathlib import Path
 
 from .intent import NECK, TILT
 from .mannequin import FLAT, Build, Depth, aim, lay, solve
-from .pose import Pose, Side
+from .pose import Pose
 from .sound import audit, bend, cross
-from .stances import GROUND, Stance
+from .stances import Stance
+from .stances import build as front
 
 GRIP = 22
 PALM = 6
+
+
+def frozen(value):
+    """A list from a file as a tuple, with all the lists in it."""
+    return tuple(map(frozen, value)) if isinstance(value, list) else value
 
 
 def load_stance(path: Path) -> Stance:
@@ -51,27 +57,10 @@ def load_stance(path: Path) -> Stance:
     data["spine"] = tuple(data["spine"])
     if data.get("depth") is not None:
         lean = data["depth"]
-        data["depth"] = Depth(
-            tuple(map(tuple, lean["legs"])),
-            tuple(lean["spine"]),
-            tuple(map(tuple, lean["arms"])),
-            tuple(lean["feet"]),
-            tuple(lean["turn"]),
-            lean.get("head", 90),
-            lean.get("tilt", 0),
-        )
+        if not isinstance(lean, dict) or set(lean) - {f.name for f in fields(Depth)}:
+            raise ValueError("depth 有不认识的字段")
+        data["depth"] = Depth(**{k: frozen(v) for k, v in lean.items()})
     return Stance(**data)
-
-
-def front(s: Stance, build: Build = FLAT) -> Pose:
-    """The front view of a figure of any build."""
-    flat = {k: (x, GROUND - y) for k, (x, y, _) in solve(s, build).items()}
-    sides = [
-        Side(*(flat[f"{side}.{f}"] for f in Side.__dataclass_fields__))
-        for side in ("left", "right")
-    ]
-    spots = (flat[k] for k in ("head", "neck", "waist"))
-    return Pose((1000, 1460), *spots, *sides, "both", s.lead, s.pitch)
 
 
 def checked_pose(s: Stance, build: Build = FLAT) -> Pose:

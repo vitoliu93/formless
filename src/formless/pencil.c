@@ -1,10 +1,11 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include <mypaint-brush.h>
 #include <mypaint-fixed-tiled-surface.h>
 
-static int tiles_io(MyPaintSurface *surface, int w, int h, int clear) {
+static int tiles_io(MyPaintSurface *surface, int w, int h, int clear, FILE *picture) {
     const int n = MYPAINT_TILE_SIZE;
     unsigned char *mask = clear ? NULL : calloc((size_t)w, h);
     if (!clear && !mask)
@@ -29,13 +30,18 @@ static int tiles_io(MyPaintSurface *surface, int w, int h, int clear) {
     }
     if (clear)
         return 0;
-    int failed = fwrite(mask, w, h, stdout) != (size_t)h;
+    int failed = fwrite(mask, w, h, picture) != (size_t)h;
+    failed |= fflush(picture) != 0;
     free(mask);
     return failed;
 }
 
 int main(void) {
     int w, h, count;
+    /* libmypaint prints warnings to stdout. Only the picture may go there. */
+    FILE *picture = fdopen(dup(STDOUT_FILENO), "wb");
+    if (!picture || dup2(STDERR_FILENO, STDOUT_FILENO) < 0)
+        return 4;
     char preset[65536];
     if (!fgets(preset, sizeof preset, stdin) || scanf("%d%d", &w, &h) != 2 || w <= 0 ||
         h <= 0 || w > 8192 || h > 8192)
@@ -48,7 +54,7 @@ int main(void) {
     mypaint_brush_set_base_value(brush, MYPAINT_BRUSH_SETTING_SLOW_TRACKING_PER_DAB, 0);
     MyPaintSurface *surface =
         mypaint_fixed_tiled_surface_interface(mypaint_fixed_tiled_surface_new(w, h));
-    tiles_io(surface, w, h, 1);
+    tiles_io(surface, w, h, 1, NULL);
     while (scanf("%d", &count) == 1) {
         mypaint_brush_set_base_value(brush, MYPAINT_BRUSH_SETTING_DABS_PER_SECOND,
                                      count == 1 ? 100 : 0);
@@ -70,7 +76,7 @@ int main(void) {
         MyPaintRectangle rect = {0};
         mypaint_surface_end_atomic(surface, &rect);
     }
-    int result = tiles_io(surface, w, h, 0);
+    int result = tiles_io(surface, w, h, 0, picture);
     mypaint_surface_unref(surface);
     mypaint_brush_unref(brush);
     return result;
