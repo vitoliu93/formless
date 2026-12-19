@@ -9,13 +9,17 @@ from dataclasses import dataclass, replace
 from math import cos, dist, hypot, pi, radians, sin, sqrt
 
 from .hands import ARM, SKIN, clear, near, retreat, tuck
-from .mannequin import FLAT, Build, Depth, aim, lay, solve, spin
+from .mannequin import FLAT, Build, Depth, aim, heading, lay, solve, spin
 from .sound import audit, bend, cross, mix, reach
 from .stances import Stance
 from .steady import steady
 
 SIDES = ("left", "right")
 NECK = 90
+TILT = 35
+SPREAD = -30, 150
+DENT = 4
+"""How deep an arm may press into the head."""
 LABELS = {"left": "左", "right": "右"}
 LEANING = ("wrist", "elbow", "upper_arm")
 LEGWARD = ("knee", "foot")
@@ -26,13 +30,16 @@ PLACES = (
 )
 GRIP = ARM + SKIN
 JAW = 76
-"""From the centre of the head down to the end of the jaw, as the head is drawn."""
+"""From the centre of the head down to the end of the jaw, on a head of size 1."""
 SLACK = 25
 """Wrists that bend less than this are equally good. Then the elbow decides."""
 PROP = 50
 """The same for a wrist that holds the jaw up: it bends back."""
 ROUNDS = 4
 """How often the hands and the balance may take turns."""
+
+
+type Lean = float | tuple[float, float, float]
 
 
 @dataclass(frozen=True)
@@ -49,6 +56,8 @@ class Intent:
     look: float = 55
     view: float = 35
     twist: float = 12
+    spread: tuple[Lean, Lean] = (0, 0)
+    tilt: float = 0
 
 
 def plus(p, d, k=1.0):
@@ -98,18 +107,62 @@ def middle(points, side):
     return mix(points[f"{side}.wrist"], points[f"{side}.hand"], 0.5)
 
 
-def ways(stance, side):
-    """Where the face points, and the head's own direction toward this side."""
+def level(stance, side):
+    """Where the face points, and the side of a head that is upright."""
     h = radians(stance.depth.head)
     s = outward(side)
     return (-sin(h), 0, cos(h)), (s * cos(h), 0, s * sin(h))
 
 
-def nod(stance, side):
-    """The face, this side and the chin of a head that is lifted by its pitch."""
-    face, beside = ways(stance, side)
+def roll(stance, v, tilt):
+    """Turn v about the nose, so that the crown goes to the `right` side."""
+    if not tilt:
+        return v
+    face, _ = level(stance, "right")
     c, s = cos(radians(stance.pitch)), sin(radians(stance.pitch))
-    return plus((0, s, 0), face, c), beside, plus((0, -c, 0), face, s)
+    x, y, z = nose = plus((0, s, 0), face, c)
+    turn = (v[1] * z - v[2] * y, v[2] * x - v[0] * z, v[0] * y - v[1] * x)
+    c, s = cos(radians(tilt)), sin(radians(tilt))
+    return plus(plus(tuple(c * a for a in v), turn, s), nose, dot(v, nose) * (1 - c))
+
+
+def ways(stance, side):
+    """Where the face points, this side of the head, and its crown."""
+    axes = *level(stance, side), (0, 1, 0)
+    return tuple(roll(stance, v, stance.depth.tilt) for v in axes)
+
+
+def nod(stance, side):
+    """The face, this side and the underside of a head that is lifted by its pitch."""
+    face, beside, up = ways(stance, side)
+    c, s = cos(radians(stance.pitch)), sin(radians(stance.pitch))
+    nose = plus(tuple(s * a for a in up), face, c)
+    return nose, beside, plus(tuple(-c * a for a in up), face, s)
+
+
+def lean(stance, tilt):
+    """Tilt the bone from the neck to the head. Nothing else moves."""
+    a = radians(stance.spine[3])
+    limb, out = heading((0, 0, 0), roll(stance, (sin(a), cos(a), 0), tilt))
+    depth = replace(stance.depth, spine=(0, 0, 0, out), tilt=tilt)
+    return replace(stance, spine=(*stance.spine[:3], 180 - limb), depth=depth)
+
+
+def spread(intent):
+    """The depth angles of both arms, each bone toward its own side."""
+    rows = []
+    for side, given in zip(SIDES, intent.spread, strict=True):
+        leans = given if isinstance(given, tuple) else (given,) * 3
+        low, high = SPREAD
+        if len(leans) != 3 or not all(low <= a <= high for a in leans):
+            raise ValueError(
+                f"{LABELS[side]}手臂的 spread 需要一个或三个 {low} 至 {high} 之间的数"
+            )
+        place = getattr(intent, side).place
+        if place != "free" and any(leans):
+            raise ValueError(f"{LABELS[side]}手 {place} 不用 spread")
+        rows.append(tuple(outward(side) * a for a in leans))
+    return tuple(rows)
 
 
 def trunk(points, p):
@@ -125,94 +178,97 @@ def fits(stance, points, side, hand, build):
     palm = middle(points, side)
     pelvis, head = points["pelvis"], points["head"]
     other, leg = opposite(side), hand.of or side
-    face, beside = ways(stance, side)
-    out = minus(palm, head)
-    touches = abs(dist(palm, head) - hypot(*build.temple) - SKIN) <= 1
+    face, beside, _ = ways(stance, side)
+    out, k = minus(palm, head), build.limb
+    touches = abs(dist(palm, head) - hypot(*build.temple) - SKIN * k) <= k
     match hand.place:
         case "free":
             return True
         case "front" | "behind":
             ahead = palm[0] < pelvis[0]
-            level = abs(palm[1] - pelvis[1]) <= 80
+            level = abs(palm[1] - pelvis[1]) <= 80 * k
             return level and ahead == (hand.place == "front")
         case "brow":
             return touches and out[1] > 0 and dot(out, face) > 0
         case "temple":
             return touches and dot(out, beside) > 0
         case "cheek":
-            face, beside, chin = nod(stance, side)
+            face, beside, below = nod(stance, side)
             return (
-                45 <= dot(out, chin) <= 85
+                45 * build.head <= dot(out, below) <= 85 * build.head
                 and dot(out, face) > 0
                 and dot(out, beside) > 0
                 and points[f"{side}.elbow"][1] < points[f"{side}.shoulder"][1]
             )
         case "hip":
             return (
-                abs(trunk(points, palm) - build.trunk - SKIN) <= 2
+                abs(trunk(points, palm) - build.trunk - SKIN * k) <= 2 * k
                 and pelvis[1] <= palm[1] <= points["waist"][1]
                 and trunk(points, points[f"{side}.elbow"])
                 > trunk(points, points[f"{side}.wrist"])
             )
         case "wrist" | "elbow":
-            return 22 <= dist(palm, points[f"{other}.{hand.place}"]) <= 30
+            return 22 * k <= dist(palm, points[f"{other}.{hand.place}"]) <= 30 * k
         case "upper_arm":
             bone = points[f"{other}.shoulder"], points[f"{other}.elbow"]
-            return 20 <= reach(palm, *bone) <= 24
+            return 20 * k <= reach(palm, *bone) <= 24 * k
         case "knee":
-            return 20 <= dist(palm, points[f"{leg}.knee"]) <= 32
+            return 20 * k <= dist(palm, points[f"{leg}.knee"]) <= 32 * k
         case "foot":
             bone = points[f"{leg}.ankle"], points[f"{leg}.toe"]
-            return 14 <= reach(palm, *bone) <= 30
+            return 14 * k <= reach(palm, *bone) <= 30 * k
 
 
 def spots(stance, points, side, hand, build):
     """Points where the palm may lie, each with the way out of the surface."""
     s, other, leg = outward(side), opposite(side), hand.of or side
     pelvis, waist = points["pelvis"], points["waist"]
+    skin, grip, hold = (a * build.limb for a in (SKIN, GRIP, ARM + 2))
     match hand.place:
         case "front" | "behind":
             x = -1 if hand.place == "front" else 1
             for lift, y, z in itertools.product(
                 (0, 20, 40), (-60, -30, 0, 30, 60), (12, 30, 50)
             ):
-                away = x * (build.trunk + SKIN + lift)
+                away = x * (build.trunk + skin + lift)
                 yield plus(pelvis, (away, y, s * z)), (x, 0, 0)
         case "brow" | "temple":
-            face, beside = ways(stance, side)
+            face, beside, top = ways(stance, side)
             ahead, aside, up = {
                 "brow": ((0.7, 0.85), (0.1, 0.3, 0.5), (0.3, 0.45, 0.6)),
                 "temple": ((0.1, 0.3, 0.5), (0.8,), (0.05, 0.2, 0.35)),
             }[hand.place]
             for f, c, u in itertools.product(ahead, aside, up):
-                n = unit(plus(plus((0, u, 0), face, f), beside, c))
-                yield plus(points["head"], n, hypot(*build.temple) + SKIN), n
+                n = unit(plus(plus(tuple(u * a for a in top), face, f), beside, c))
+                yield plus(points["head"], n, hypot(*build.temple) + skin), n
         case "cheek":
-            face, beside, chin = nod(stance, side)
-            wide = build.temple[0]
+            face, beside, below = nod(stance, side)
+            wide, jaw = build.temple[0], JAW * build.head
             for low, turn in itertools.product((0.6, 0.7, 0.8, 0.9), (20, 40, 60, 80)):
                 a, flat = radians(turn), sqrt(1 - low * low)
-                level = plus(tuple(cos(a) * c for c in face), beside, sin(a))
-                on = plus(tuple(JAW * low * c for c in chin), level, wide * flat)
-                n = unit(plus(tuple(low / JAW * c for c in chin), level, flat / wide))
-                yield plus(plus(points["head"], on), n, SKIN), n
+                side_on = plus(tuple(cos(a) * c for c in face), beside, sin(a))
+                on = plus(tuple(jaw * low * c for c in below), side_on, wide * flat)
+                n = unit(
+                    plus(tuple(low / jaw * c for c in below), side_on, flat / wide)
+                )
+                yield plus(plus(points["head"], on), n, skin), n
         case "hip":
             axis = unit(minus(waist, pelvis))
             for t, a in itertools.product((0.3, 0.5, 0.7, 0.9), range(-60, 61, 20)):
                 n = across((sin(radians(a)), 0, s * cos(radians(a))), axis)
-                yield plus(mix(pelvis, waist, t), n, build.trunk + SKIN), n
+                yield plus(mix(pelvis, waist, t), n, build.trunk + skin), n
         case "wrist" | "elbow":
             names = ("shoulder", "elbow", "wrist", "hand")
             k = names.index(hand.place)
             joint = points[f"{other}.{hand.place}"]
             for end in (names[k - 1], names[k + 1]):
                 for n in ring(joint, points[f"{other}.{end}"]):
-                    yield plus(joint, n, GRIP), n
+                    yield plus(joint, n, grip), n
         case "upper_arm":
             bone = points[f"{other}.shoulder"], points[f"{other}.elbow"]
             for t in (0.45, 0.6, 0.75, 0.9):
                 for n in ring(*bone):
-                    yield plus(mix(*bone, t), n, ARM + 2), n
+                    yield plus(mix(*bone, t), n, hold), n
         case "knee":
             hip, knee, ankle, toe = (
                 points[f"{leg}.{k}"] for k in ("hip", "knee", "ankle", "toe")
@@ -220,12 +276,12 @@ def spots(stance, points, side, hand, build):
             ahead = across(minus(toe, ankle), (0, 1, 0))
             for n in (*ring(hip, knee), *ring(knee, ankle)):
                 if dot(n, ahead) > -0.1:
-                    yield plus(knee, n, GRIP), n
+                    yield plus(knee, n, grip), n
         case "foot":
             bone = points[f"{leg}.ankle"], points[f"{leg}.toe"]
             for t in (0.2, 0.4, 0.6, 0.8):
                 for n in ring(*bone):
-                    yield plus(mix(*bone, t), n, ARM + 2), n
+                    yield plus(mix(*bone, t), n, hold), n
 
 
 def crowd(points, side, met, build):
@@ -237,20 +293,22 @@ def crowd(points, side, met, build):
     ]
 
 
-def faults(points, side, build):
-    """What the space check says against one arm."""
-    return [
+def faults(points, side, build, wide=False):
+    """What the space check says against one arm. A wide arm also clears the head."""
+    bone = points[f"{side}.shoulder"], points[f"{side}.elbow"]
+    inside = hypot(*build.temple) - reach(points["head"], *bone)
+    return [f"{LABELS[side]}上臂穿过头"] * (wide and inside > DENT) + [
         f
         for f in audit(points, build)
         if f.startswith(LABELS[side]) and ("穿过" in f or "肘" in f or "腕" in f)
     ]
 
 
-def sound(stance, side, hand, build, met):
+def sound(stance, side, hand, build, met, wide=False):
     points = solve(stance, build)
     return (
         fits(stance, points, side, hand, build)
-        and not faults(points, side, build)
+        and not faults(points, side, build, wide)
         and not crowd(points, side, met, build)
     )
 
@@ -280,14 +338,14 @@ def rest(stance, side, palm, normal, push, build):
     )
 
 
-def free(stance, side, step, build):
+def free(stance, side, step, build, wide=False):
     """Move the hand along `step` until the arm no longer passes through the body."""
     return clear(
         stance,
         side,
         step,
         tuple(3 * d for d in step),
-        lambda points: any("穿过" in f for f in faults(points, side, build)),
+        lambda points: any("穿过" in f for f in faults(points, side, build, wide)),
         build,
     )
 
@@ -303,13 +361,14 @@ def known(stance, side, hand, back, build):
             stance = near(stance, side, (a, b, 12 * s), push, build)
             return free(stance, side, (6 * x, 0, 0), build)
         case "brow":
-            face, beside = ways(stance, side)
-            out = plus(plus((0, 0.36, 0), face, 0.8), beside, 0.48)
-            out = tuple((hypot(*build.temple) + SKIN) * c for c in out)
+            face, beside, up = ways(stance, side)
+            out = plus(plus(tuple(0.36 * a for a in up), face, 0.8), beside, 0.48)
+            out = tuple((hypot(*build.temple) + SKIN * build.limb) * c for c in out)
             spot = plus(points["head"], out)
             return rest(stance, side, spot, out, (-40, 0, 40 * s), build)
         case "wrist":
-            out = (GRIP if back else -GRIP, 0, 14 * s)
+            k = build.limb
+            out = (k * (GRIP if back else -GRIP), 0, 14 * k * s)
             spot = plus(points[f"{opposite(side)}.wrist"], out)
             push = (30 if back else -20, 0, 60 * s)
             stance = rest(stance, side, spot, out, push, build)
@@ -352,10 +411,11 @@ def search(stance, side, hand, build, met):
 
 def place(stance, side, hand, back, build, met):
     if hand.place == "free":
-        s = outward(side)
+        s, depth = outward(side), stance.depth
+        wide = any(depth.arms[SIDES.index(side)]) or depth.tilt != 0
         for step in ((-6, 0, 3 * s), (0, 0, 6 * s), (6, 0, 3 * s)):
             try:
-                tried = free(stance, side, step, build)
+                tried = free(stance, side, step, build, wide)
             except ValueError:
                 continue
             for _ in range(20):
@@ -372,7 +432,7 @@ def place(stance, side, hand, back, build, met):
                         goal = mix(goal, points[f"{side}.shoulder"], 0.03)
                 else:
                     break
-            if sound(tried, side, hand, build, met):
+            if sound(tried, side, hand, build, met, wide):
                 return tried
         raise ValueError("手臂无法移出身体或腿，或者会伸进地面")
     try:
@@ -394,8 +454,8 @@ def fold(stance, build):
         points = solve(tried, build)
         try:
             for side, t, lift, push in (
-                ("right", 0.75, GRIP, (-80, -20, 30)),
-                ("left", 0.7, 2 * GRIP, (-120, -20, -30)),
+                ("right", 0.75, GRIP * build.limb, (-80, -20, 30)),
+                ("left", 0.7, 2 * GRIP * build.limb, (-120, -20, -30)),
             ):
                 other = opposite(side)
                 hold = mix(points[f"{other}.shoulder"], points[f"{other}.elbow"], t)
@@ -410,7 +470,7 @@ def fold(stance, build):
 
 
 def settle(stance, hands, build):
-    """Put both hands in their places on a body that already has its depth."""
+    """Put both hands where they belong on a body that already has its depth."""
     both = f"左手 {hands['left'].place}、右手 {hands['right'].place}"
     leaning = [side for side in SIDES if hands[side].place in LEANING]
     if [h.place for h in hands.values()] == ["upper_arm"] * 2:
@@ -447,13 +507,16 @@ def arrange(intent: Intent, build: Build = FLAT) -> Stance:
             raise ValueError(f"{LABELS[side]}手 {hand.place} 不用 of")
     if abs(intent.look + intent.view + intent.twist - 90) > NECK:
         raise ValueError(f"头相对肩的转动超过 {NECK}°")
-    stance = replace(
-        intent.body,
-        depth=Depth(turn=(90, 90 - intent.twist), head=intent.look + intent.view),
-    )
-    places = [hand.place for hand in hands.values()]
-    if all(p in LEANING for p in places) and places != ["upper_arm"] * 2:
-        raise ValueError(f"左手 {places[0]} 和右手 {places[1]} 互相依赖，排不出先后")
+    if not abs(intent.tilt) <= TILT:
+        raise ValueError(f"头歪的角度 tilt 不能超过 {TILT}°")
+    turn, head = (90, 90 - intent.twist), intent.look + intent.view
+    depth = Depth(arms=spread(intent), turn=turn, head=head)
+    stance = replace(intent.body, depth=depth)
+    if intent.tilt:
+        stance = lean(stance, intent.tilt)
+    wanted = [hand.place for hand in hands.values()]
+    if all(p in LEANING for p in wanted) and wanted != ["upper_arm"] * 2:
+        raise ValueError(f"左手 {wanted[0]} 和右手 {wanted[1]} 互相依赖，排不出先后")
     return settle(stance, hands, build)
 
 
@@ -482,7 +545,7 @@ def stand(intent: Intent, least: float = 15.0, build: Build = FLAT) -> Stance:
     for _ in range(ROUNDS):
         if not astray(body):
             break
-        arms = replace(body.depth, arms=Depth().arms)
+        arms = replace(body.depth, arms=spread(intent))
         body = replace(body, arms=intent.body.arms, depth=arms)
         try:
             body = settle(body, hands, build)

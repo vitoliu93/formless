@@ -18,10 +18,11 @@ from math import (
 )
 from pathlib import Path
 
-from .intent import NECK
-from .mannequin import FLAT, Depth, aim, lay, solve
+from .intent import NECK, TILT
+from .mannequin import FLAT, Build, Depth, aim, lay, solve
+from .pose import Pose, Side
 from .sound import audit, bend, cross
-from .stances import Stance, build
+from .stances import GROUND, Stance
 
 GRIP = 22
 PALM = 6
@@ -57,11 +58,23 @@ def load_stance(path: Path) -> Stance:
             tuple(lean["feet"]),
             tuple(lean["turn"]),
             lean.get("head", 90),
+            lean.get("tilt", 0),
         )
     return Stance(**data)
 
 
-def checked_pose(s: Stance):
+def front(s: Stance, build: Build = FLAT) -> Pose:
+    """The front view of a figure of any build."""
+    flat = {k: (x, GROUND - y) for k, (x, y, _) in solve(s, build).items()}
+    sides = [
+        Side(*(flat[f"{side}.{f}"] for f in Side.__dataclass_fields__))
+        for side in ("left", "right")
+    ]
+    spots = (flat[k] for k in ("head", "neck", "waist"))
+    return Pose((1000, 1460), *spots, *sides, "both", s.lead, s.pitch)
+
+
+def checked_pose(s: Stance, build: Build = FLAT) -> Pose:
     def check(name, x, lo, hi):
         if type(x) not in (int, float) or not lo <= x <= hi or not isfinite(x):
             raise ValueError(f"{name} 需要 {lo} 至 {hi} 之间的数值")
@@ -87,12 +100,13 @@ def checked_pose(s: Stance):
         check(f"{name} 膝关节", b - a, -5, 90)
         check(f"{name} 肘关节", abs(remainder(fore - upper, 360)), 0, 155)
         check(f"{name} 腕关节", abs(remainder(hand - fore, 360)), 0, 80)
-    p = build(s)
+    p = front(s, build)
     if s.depth:
         if abs(s.depth.head - s.depth.turn[1]) > NECK:
             raise ValueError(f"头相对肩的转动超过 {NECK}°")
-        points = solve(s)
-        if found := audit(points) + cross(points):
+        check("tilt", s.depth.tilt, -TILT, TILT)
+        points = solve(s, build)
+        if found := audit(points, build) + cross(points, build):
             raise ValueError("、".join(found))
     elif p.right.knee[0] <= p.left.knee[0] or p.right.ankle[0] <= p.left.ankle[0]:
         raise ValueError("当前站姿不支持双腿交叉")
@@ -107,9 +121,10 @@ def checked_pose(s: Stance):
     return p
 
 
-def touch(s: Stance, side: str, target: str) -> Stance:
+def touch(s: Stance, side: str, target: str, build: Build = FLAT) -> Stance:
     """Move one hand to a contact point in space, then check the whole figure."""
-    points = solve(s)
+    points = solve(s, build)
+    grip = GRIP * build.limb
     shoulder = points[f"{side}.shoulder"]
     other = "right" if side == "left" else "left"
     if target == "temple":
@@ -120,7 +135,7 @@ def touch(s: Stance, side: str, target: str) -> Stance:
             across = tuple(-c for c in across)
         aim_at = [0.7 * f + 0.55 * c for f, c in zip(face, across, strict=True)]
         aim_at[1] = 0.4
-        reach = (hypot(*FLAT.temple) + PALM) / hypot(*aim_at)
+        reach = (hypot(*build.temple) + PALM * build.limb) / hypot(*aim_at)
         places = [
             (tuple(o + reach * d for o, d in zip(head, aim_at, strict=True)), aim_at)
         ]
@@ -141,7 +156,7 @@ def touch(s: Stance, side: str, target: str) -> Stance:
             if size > 0.2 and sum(c * d for c, d in zip(n, toward, strict=True)) > 0:
                 n = tuple(c / size for c in n)
                 places.append(
-                    (tuple(j + GRIP * c for j, c in zip(joint, n, strict=True)), n)
+                    (tuple(j + grip * c for j, c in zip(joint, n, strict=True)), n)
                 )
     else:
         raise ValueError("未知接触点")
@@ -149,41 +164,42 @@ def touch(s: Stance, side: str, target: str) -> Stance:
     pushes = list(itertools.product((0, -90, 90), (0, -60), (0, -90, 90)))
     for (goal, normal), push in itertools.product(places, pushes):
         try:
-            solved = lay(s, side, goal, normal, push=push)
-            checked_pose(solved)
+            solved = lay(s, side, goal, normal, build, push)
+            checked_pose(solved, build)
         except ValueError as error:
             reason = reason or error
             continue
-        arm = [solve(solved)[f"{side}.{k}"] for k in ("elbow", "wrist", "hand")]
+        arm = [solve(solved, build)[f"{side}.{k}"] for k in ("elbow", "wrist", "hand")]
         found.append((dist(arm[0], old) + 2 * bend(*arm), solved))
     if not found and target != "temple":
         # No flat rest works. Touch the joint with the fingertips instead.
         size = dist(shoulder, joint)
         tip = tuple(
-            j + (GRIP + 4) * c / size for j, c in zip(joint, toward, strict=True)
+            j + (grip + 4 * build.limb) * c / size
+            for j, c in zip(joint, toward, strict=True)
         )
         for push in pushes:
             try:
-                solved = aim(s, side, tip, push=push)
-                checked_pose(solved)
+                solved = aim(s, side, tip, build, push)
+                checked_pose(solved, build)
             except ValueError:
                 continue
-            found.append((dist(solve(solved)[f"{side}.elbow"], old), solved))
+            found.append((dist(solve(solved, build)[f"{side}.elbow"], old), solved))
     if not found:
         raise ValueError(f"接触点够不到或会穿过身体：{reason}")
     return min(found, key=lambda pair: pair[0])[1]
 
 
-def solve_contact(s: Stance, side: str, target: str) -> Stance:
+def solve_contact(s: Stance, side: str, target: str, build: Build = FLAT) -> Stance:
     """Solve two circles at the elbow. Keep hand direction and the closest bend."""
     if s.depth:
-        return touch(s, side, target)
-    p = checked_pose(s)
+        return touch(s, side, target, build)
+    p = checked_pose(s, build)
     arm = p.side(side)
     other = p.right if side == "left" else p.left
     if target == "temple":
         a = radians(s.pitch)
-        out, up = FLAT.temple
+        out, up = build.temple
         x = p.head[0] - out * cos(a) + up * sin(a)
         y = p.head[1] - out * sin(a) - up * cos(a)
     elif target in ("wrist", "elbow"):
@@ -208,7 +224,7 @@ def solve_contact(s: Stance, side: str, target: str) -> Stance:
         arms[i] = (degrees(atan2(ex, ey)), degrees(atan2(dx - ex, dy - ey)), arms[i][2])
         solved = replace(s, arms=tuple(arms))
         try:
-            result = checked_pose(solved)
+            result = checked_pose(solved, build)
         except ValueError:
             continue
         candidates.append((dist(result.side(side).elbow, arm.elbow), solved))
