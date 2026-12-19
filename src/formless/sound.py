@@ -6,6 +6,8 @@ from math import acos, degrees, dist, hypot
 from .mannequin import FLAT, Build
 
 ELBOW, KNEE, WRIST = 155, 150, 80
+SOLE = 1e-6
+"""A foot higher than this is off the ground. It is also the room for rounding."""
 MASSES = (
     (8, "head", "head", 0),
     (50, "chest", "pelvis", 0.5),
@@ -81,8 +83,35 @@ def hull(dots):
     return half(dots) + half(dots[::-1])
 
 
+def planted(points) -> list[str]:
+    """The sides whose foot is flat on the ground."""
+    return [
+        side
+        for side in ("left", "right")
+        if max(abs(points[f"{side}.{end}"][1]) for end in ("heel", "toe")) < SOLE
+    ]
+
+
+def over(points, side) -> float:
+    """How far the centre of mass is inside the heel and the toe of one foot.
+
+    The foot is a line, so x and z are each held between its two ends.
+    """
+    heel, toe = (points[f"{side}.{end}"] for end in ("heel", "toe"))
+    mass = centre(points)
+    return min(
+        min(mass[i] - min(heel[i], toe[i]), max(heel[i], toe[i]) - mass[i])
+        for i in (0, 2)
+    )
+
+
 def margin(points) -> float:
     """How far the centre of mass stands inside the feet. Negative means outside."""
+    down = planted(points)
+    if len(down) == 1:
+        return over(points, *down)
+    if not down:
+        return -1.0
     feet = [
         (points[f"{side}.{end}"][0], points[f"{side}.{end}"][2])
         for side in ("left", "right")
@@ -166,6 +195,8 @@ def audit(points, build: Build = FLAT, skin=4) -> list[str]:
         if bend(*leg) > KNEE:
             found.append(f"{label}膝弯过头")
         toe = points[f"{side}.toe"]
+        if min(toe[1], points[f"{side}.heel"][1], leg[2][1]) < -SOLE:
+            found.append(f"{label}脚伸进地面")
         ahead = [t - a for a, t in zip(leg[2], toe, strict=True)]
         knee = [k - m for k, m in zip(leg[1], mix(leg[0], leg[2], 0.5), strict=True)]
         if ahead[0] * knee[0] + ahead[2] * knee[2] < -skin * dist(leg[2], toe):
@@ -174,6 +205,12 @@ def audit(points, build: Build = FLAT, skin=4) -> list[str]:
             deep, part = min(gap(points, mix(a, b, i / 8), build) for i in range(1, 9))
             if deep < -skin:
                 found.append(f"{label}{name}穿过{part}")
-    if margin(points) < 0:
+    down = planted(points)
+    if len(down) == 1:
+        if margin(points) < -SOLE:
+            found.append("重心在支撑脚之外")
+    elif not down:
+        found.append("双脚都离地")
+    elif margin(points) < 0:
         found.append("重心在双脚之外")
     return found
