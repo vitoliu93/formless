@@ -4,9 +4,23 @@
 
 Formless 用三维人形表达人物结构和动作，再从指定机位生成构图。画风可以改变比例，但同一个人物换动作、换机位时骨长不变。真人数据用于对照，不要求一比一复刻。
 
-**当前：Phase 2.5 · 艺术化运笔与造型提炼。** Phase 2 的人体骨架与动态速写基础已完成。先用《迟了》对照原始速写与自动提炼稿，再检验同一套规则能否用于其他姿态。现有写意稿是手工样稿。
+**当前：Phase 2.5 · 艺术化运笔与造型提炼。** Phase 2 的人体骨架与动态速写已完成：姿态、人物比例、机位和连续动作都用数据指定。先用《迟了》对照原始速写与自动提炼稿，再检验同一套规则能否用于其他姿态。现有写意稿是手工样稿。
 
-运行 `uv run python -m formless.mannequin_views` 看四机位人形。先看[摆一个新姿态](#摆一个新姿态)和[调整一个姿态](#调整一个姿态)。
+先看[换人、换机位、动起来](#换人换机位动起来)和[摆一个新姿态](#摆一个新姿态)。
+
+## 换人、换机位、动起来
+
+```sh
+uv run formless-stances --poses --cast --figures
+uv run formless-stances --around late --figures
+uv run python -m formless.motion walk --build child --yaw 40
+```
+
+第一条把四套人物比例 × 每个新姿态画成一张铅笔稿合图 `output/poses/cast.png`。`--build tall` 只画一套比例，名字见 [builds.py](src/formless/builds.py)。
+
+第二条把「迟了」按 0°、45°、…、315° 八个机位画成 `output/around/around-late.png`。`--yaw 120` 让所画的每个人都换到这个机位。相机只水平转动。
+
+第三条画一段动作，输出到 `output/motion/`：铅笔稿动画 `.gif`、八帧合图 `.png`、五机位骨架动画 `-views.gif` 和逐帧坐标。动作名见 [moves.py](src/formless/moves.py)，写法见[动作合同](docs/motion.md)。
 
 ## 三维骨架与摄像机
 
@@ -20,7 +34,7 @@ Formless 用三维人形表达人物结构和动作，再从指定机位生成�
 
 ## 真人对照
 
-在 macOS 上运行 `uv run python -m formless.reference`。首次运行从 Pexels 下载两张照片，核对 SHA-256 后缓存。打开 `output/reference/late.png` 和 `wind.png`。逐点偏差、对齐参数和未加接触约束的迎风预设见同目录的 `report.json`。详见[参考图与标注口径](docs/reference.md)。单张照片测不出骨长，骨长比例用[动作捕捉数据对照](docs/mocap.md)：运行 `uv run python -m formless.mocap_check`。
+在 macOS 上运行 `uv run python -m formless.reference`。首次运行从 Pexels 下载两张照片，核对 SHA-256 后缓存。打开 `output/reference/late.png` 和 `wind.png`。逐点偏差、对齐参数和未加接触约束的迎风预设见同目录的 `report.json`。详见[参考图与标注口径](docs/reference.md)。单张照片测不出骨长，骨长比例用[动作捕捉数据对照](docs/mocap.md)：运行 `uv run python -m formless.mocap_check`。这条命令要先把 CMU 数据下载到 `output/mocap/`，缺文件时报错会写出下载地址。照片下载被拒绝（HTTP 403）时，照[参考图与标注口径](docs/reference.md)里的地址手动下载到缓存目录。
 
 ## 试笔
 
