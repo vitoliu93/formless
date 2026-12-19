@@ -216,7 +216,7 @@ def posed(names, build, yaw):
 def loosened(p, s, build):
     """The lines of a figure and the loose drawing made of them."""
     marks = lines(p, s, build=build)
-    return marks, loose(marks, p, s)
+    return marks, loose(marks, p, s, build=build)
 
 
 def sketched(p, s, build):
@@ -263,7 +263,7 @@ def saved(image, path):
 def pair(out, name, suffix, s, p, build):
     sketch = sketched(p, s, build)
     marks, recording = loosened(p, s, build)
-    numbers = count(marks, sketch, plan(marks, p, s))
+    numbers = count(marks, sketch, plan(marks, p, s, build=build))
     out.mkdir(parents=True, exist_ok=True)
     stem = out / f"{name}{suffix}"
     again = replayed(recording, Path(f"{stem}-loose.json"))
