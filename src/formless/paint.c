@@ -13,7 +13,7 @@
  * Its reflectance is the same weighted sum of fixed smooth curves, so a grey
  * is flat. SENSE turns a reflectance back into linear RGB and gives each curve
  * its own colour again. The numbers were fitted so that yellow and blue mix to
- * green and red and blue to purple.
+ * green and red and blue to purple. tools/paint_fit.py makes them.
  */
 /* Rows: red, green, blue, cyan, magenta, yellow. White is flat. */
 static const float CURVE[6][BANDS] = {
@@ -81,6 +81,24 @@ static inline Latent latent_lerp(Latent a, Latent b, float t) {
     float u = 1.0f - t;
     for (int k = 0; k < BANDS; k++) out.v[k] = u * a.v[k] + t * b.v[k];
     out.s = u * a.s + t * b.s;
+    return out;
+}
+
+/*
+ * Put a share of top over under. Dry paint only covers: the reflectances add by
+ * area, which is a straight blend in linear light. The wetter the brush, the
+ * closer the result is to a pigment mix.
+ */
+static inline Latent latent_lay(Latent under, Latent top, float share, float wet) {
+    if (share >= 1.0f) return top;
+    Latent out = latent_lerp(under, top, share);
+    if (wet >= 1.0f) return out;
+    for (int k = 0; k < BANDS; k++) {
+        float low = under.s / under.v[k];
+        float flat = low + (top.s / top.v[k] - low) * share;
+        float mixed = out.s / out.v[k];
+        out.v[k] = out.s / (flat + (mixed - flat) * wet);
+    }
     return out;
 }
 
@@ -270,9 +288,10 @@ static void draw_dab(Surface *surf, uint32_t stroke_id, float cx, float cy, floa
                 surf->stroke_cov[idx] = target_cov;
                 float b_amt = surf->base_amt[idx];
                 float t_mix = target_cov * (1.0f - 0.24f * wet * b_amt);
-                /* Only paint mixes with paint. Bare paper is left to coverage. */
+                /* Bare paper is no paint. Coverage alone lays paint on it. */
                 float share = t_mix / (t_mix + (1.0f - t_mix) * b_amt);
-                surf->canvas[idx] = latent_lerp(surf->base_lat[idx], *bristle, share);
+                surf->canvas[idx] =
+                    latent_lay(surf->base_lat[idx], *bristle, share, wet);
                 float new_amt = b_amt > target_cov ? b_amt : target_cov;
                 surf->paint_amt[idx] = new_amt;
             }
