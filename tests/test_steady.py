@@ -255,5 +255,5 @@ def test_a_trailing_leg_never_stays_bent_back():
 def test_a_fault_that_was_there_does_not_stop_the_move():
     wind = TURNED["wind"]
     stance = replace(wind, spine=tuple(a - 45 for a in wind.spine))
-    assert audit(solve(stance)) == ["左前臂穿过头"]
+    assert audit(solve(stance)) == ["左前臂穿过头", "右上臂穿过躯干"]
     check(stance, steady(stance), 15)

@@ -25,8 +25,9 @@ ALL = INTENTS | POSES
 OTHERS = [name for name in BUILDS if name != "standard"]
 REFUSED: dict[tuple[str, str], str] = {}
 """Figures that a build cannot make, each with its message. Today there is none."""
-TOO_FAR = {("broad", "right", "wrist")}
-"""Wide shoulders: the right hand does not reach the wrist of a hanging left arm."""
+TOO_FAR = {("broad", "right", "wrist"), ("child", "right", "wrist")}
+"""The right hand does not reach the wrist of a hanging left arm. On the child it
+gets there only with the upper arm inside the trunk."""
 CASES = list(itertools.product(BUILDS, ALL))
 SIDES = ("left", "right")
 

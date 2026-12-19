@@ -444,7 +444,7 @@ def place(stance, side, hand, back, build, met):
     return search(stance, side, hand, build, met)
 
 
-def fold(stance, build):
+def clasp(stance, build):
     """Fold both arms: set the upper arms, then turn the forearms only."""
     hanging = ((0, -10, -10),) * 2
     for arms, ahead, down in itertools.product(
@@ -474,7 +474,7 @@ def settle(stance, hands, build):
     both = f"左手 {hands['left'].place}、右手 {hands['right'].place}"
     leaning = [side for side in SIDES if hands[side].place in LEANING]
     if [h.place for h in hands.values()] == ["upper_arm"] * 2:
-        stance = fold(stance, build)
+        stance = clasp(stance, build)
     else:
         order = sorted(SIDES, key=leaning.__contains__)
         for met, side in enumerate(order):
