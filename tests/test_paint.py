@@ -512,8 +512,9 @@ def between(under: str, top: str, mixed, shift: bool) -> float:
     return out - allowed
 
 
-def test_near_colors_do_not_turn_teal():
-    mixed = overlap("#b4bcc2", "#b4b4b4", wet=0.0, cover=0.75)
+@pytest.mark.parametrize("wet", [0.0, 1.0])
+def test_near_colors_do_not_turn_teal(wet):
+    mixed = overlap("#b4bcc2", "#b4b4b4", wet=wet, cover=0.75)
     assert between("#b4bcc2", "#b4b4b4", mixed, shift=False) <= 6, mixed
 
 
@@ -663,7 +664,53 @@ def test_near_saturated_colors_stay_between():
     bad = []
     for under, top in pairs:
         for cover in (0.25, 0.6):
-            out = between(under, top, overlap(under, top, 0.0, cover), shift=False)
+            out = between(under, top, overlap(under, top, 1.0, cover), shift=False)
             if out > 6:
                 bad.append((round(out), under, top, cover))
     assert not bad, (len(bad), sorted(bad, reverse=True)[:5])
+
+
+@pytest.mark.parametrize(
+    ("under", "top"),
+    [("#1d4ed8", "#f2d024"), ("#1d4ed8", "#d93829"), ("#f2d024", "#d93829")],
+)
+def test_dry_edges_over_paint_do_not_mix(under, top):
+    def linear(color):
+        return [
+            v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+            for v in (c / 255 for c in color)
+        ]
+
+    im = paint(
+        Painting(
+            (200, 160),
+            (
+                Coat((vline(100, 20, 140),), under, 44.0),
+                Coat((hline(30, 170, 80),), top, 34.0),
+            ),
+        )
+    )
+    a, b = linear(hex_rgb(under)), linear(hex_rgb(top))
+    step = [y - x for x, y in zip(a, b)]
+    bad = []
+    # Inside the under stroke, across both edges of the top stroke.
+    for x in range(88, 113):
+        for y in range(55, 106):
+            rgb = im.getpixel((x, y))
+            got = linear(rgb)
+            share = sum((g - p) * d for g, p, d in zip(got, a, step))
+            share = min(1.0, max(0.0, share / sum(d * d for d in step)))
+            # Coverage lays the top colour over the under colour in linear light.
+            flat = [p + share * d for p, d in zip(a, step)]
+            encoded = [
+                255 * (12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055)
+                for v in flat
+            ]
+            if max(abs(v - w) for v, w in zip(rgb, encoded)) > 4:
+                bad.append((x, y, rgb))
+            hue, sat, _ = colorsys.rgb_to_hsv(*(c / 255 for c in rgb))
+            # A straight blend of red and blue is purple, but one of yellow and
+            # blue is never green.
+            if (under, top) == ("#1d4ed8", "#f2d024") and 70 <= hue * 360 <= 190:
+                assert sat < 0.2, (x, y, rgb)
+    assert not bad, (len(bad), bad[:5])
