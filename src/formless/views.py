@@ -15,24 +15,10 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from .camera import Camera
-from .detail import (
-    AXIS,
-    EARS,
-    GIRDLE,
-    HIPS,
-    LINKS,
-    NOSE,
-    RIBS,
-    SKULL,
-    SPINE,
-    Detail,
-    cross,
-    crown,
-    frame,
-    skeleton,
-)
+from .detail import AXIS, GIRDLE, LINKS, SPINE, Detail, cross, skeleton
 from .intent import unit
 from .mannequin import FLAT, Build, Point
+from .shells import EARS, HIPS, NOSE, RIBS, SKULL, shells
 
 VIEWS = (
     ("正面", 0, 0),
@@ -84,13 +70,8 @@ class Body:
 
 def body(stance, build: Build = FLAT) -> Body:
     points = skeleton(stance, build)
-    return Body(
-        points,
-        frame(points, "shoulder", "waist", "chest"),
-        frame(points, "hip", "pelvis", "waist"),
-        crown(stance),
-        build,
-    )
+    head, ribs, hips = shells(points, stance, build)
+    return Body(points, ribs[1], hips[1], head[1], build)
 
 
 def level(v):
@@ -242,8 +223,6 @@ def sticks(points: Detail, tube, ball):
         key = b.split(".")[-1]
         if b in fine and a in ("head", *fine):
             c, r = (PINK, 4.9) if a not in ("T3", "sternum") else (PALE, 2.8)
-        elif b.count(".") == 2:
-            c, r = GOLD if b.startswith("left.") else WHITE, 2.1
         elif key in GIRDLE or key == "shoulder" or a == "sternum":
             c, r = BLUE, 4.2 if key == "ac" else 2.8
         else:
@@ -254,9 +233,7 @@ def sticks(points: Detail, tube, ball):
         if name == "head":
             continue
         rim = GUESS if name in points.inferred else None
-        if name.count(".") == 2:
-            ball(p, 3.5, rim)
-        elif name in fine and name not in ("sternum", "xiphoid"):
+        if name in fine and name not in ("sternum", "xiphoid"):
             ball(p, 7, PINK)
         elif key in GIRDLE or name in fine:
             ball(p, 6.3, rim or BLUE)

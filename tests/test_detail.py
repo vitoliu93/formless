@@ -3,7 +3,7 @@
 import itertools
 from dataclasses import replace
 from functools import cache
-from math import asin, atan2, cos, degrees, dist, hypot, isfinite, radians, sin
+from math import atan2, cos, degrees, dist, hypot, isfinite, radians, sin
 
 import pytest
 
@@ -14,7 +14,6 @@ from formless.detail import (
     BACK,
     BLADE,
     CLAVICLE,
-    DIGITS,
     INFERRED,
     LINKS,
     RAISE,
@@ -26,12 +25,13 @@ from formless.detail import (
     frame,
     skeleton,
 )
-from formless.intent import dot, minus, stand, unit
+from formless.intent import across, dot, minus, outward, stand, unit
 from formless.mannequin import FLAT, Depth, solve, spin
 from formless.motion import jumps, play
 from formless.moves import MOVES
 from formless.poses import POSES
-from formless.sound import audit
+from formless.shells import HIPS, RIBS, depth, shells
+from formless.sound import mix
 from formless.space import INTENTS
 
 SIDES = ("left", "right")
@@ -61,11 +61,21 @@ def lifted(side, angle, build=FLAT):
 
 
 def upward(points, fine_points, side):
-    """Degrees by which the inner edge of the blade leans away from the spine."""
-    side_way, up, _ = frame(points, "shoulder", "waist", "chest")
+    """Degrees of the inner edge of the blade from straight down, seen along the
+    line from the shoulder joint to the outer end of the collar bone."""
+    chest = frame(points, "shoulder", "waist", "chest")
+    sign = outward(side)
+    joint = points[f"{side}.shoulder"]
+    axis = unit(minus(fine_points[f"{side}.ac"], joint))
+    wide = across(tuple(sign * c for c in chest[0]), axis)
+    high = tuple(sign * c for c in fine.cross(axis, wide))
     edge = minus(fine_points[f"{side}.inferior"], fine_points[f"{side}.medial"])
-    sign = 1 if side == "right" else -1
-    return degrees(atan2(sign * dot(edge, side_way), -dot(edge, up)))
+    return degrees(atan2(dot(edge, wide), -dot(edge, high)))
+
+
+def nearest(p, a, b):
+    ab = minus(b, a)
+    return mix(a, b, max(0, min(1, dot(minus(p, a), ab) / dot(ab, ab))))
 
 
 # Every pose of every build
@@ -78,35 +88,36 @@ def test_every_pose_of_every_build_has_every_point(name, build):
     points = whole(name, build)
     assert {k: points[k] for k in joints} == joints
     extra = set(points) - set(joints)
-    assert len(extra) == 25 + 2 + 2 * (5 + 20)
+    assert len(extra) == 25 + 2 + 2 * 5 == 37
     assert {name for link in LINKS for name in link} <= set(points)
     assert all(isfinite(c) for p in points.values() for c in p)
     assert points.inferred == INFERRED <= extra
 
 
-def test_the_inferred_points_are_the_blade_and_the_fingers():
+def test_the_inferred_points_are_the_end_of_the_collar_bone_and_the_blade():
     names = {
-        f"{side}.{k}"
-        for side in SIDES
-        for k in (
-            "ac",
-            *BLADE,
-            *(
-                f"{digit}.{joint}"
-                for digit, joints in DIGITS.items()
-                for joint in joints
-            ),
-        )
+        f"{side}.{k}" for side in SIDES for k in ("ac", "ridge", "medial", "inferior")
     }
     assert INFERRED == names
-    assert len(INFERRED) == 48
+    assert len(INFERRED) == 8
     assert not INFERRED & {*BACK, "sternum", "xiphoid", "left.sc", "right.sc"}
     assert detail(solve(UPRIGHT), UPRIGHT, FLAT).inferred == INFERRED
 
 
+def test_the_hand_is_the_one_bone_of_the_mannequin():
+    joints = solve(UPRIGHT)
+    points = skeleton(UPRIGHT)
+    for side in SIDES:
+        mine = {k for k in points if k.startswith(f"{side}.")}
+        assert mine - set(joints) == {
+            f"{side}.{k}" for k in ("sc", "ac", "ridge", "medial", "inferior")
+        }
+    assert not any(k.count(".") > 1 for k in points)
+    assert not any("wrist" in k or "hand" in k for link in LINKS for k in link)
+
+
 # The chains, written out here on their own
 
-FINGER = ("mcp", "pip", "dip", "tip")
 CHAINS = [
     chain
     for side in SIDES
@@ -119,11 +130,6 @@ CHAINS = [
         (f"{side}.ac", f"{side}.ridge", f"{side}.medial", f"{side}.inferior"),
         (f"{side}.ac", f"{side}.shoulder", f"{side}.inferior"),
         (f"{side}.shoulder", f"{side}.ridge"),
-        (f"{side}.wrist", *(f"{side}.thumb.{k}" for k in ("cmc", "mcp", "ip", "tip"))),
-        *(
-            (f"{side}.wrist", *(f"{side}.{digit}.{k}" for k in FINGER))
-            for digit in ("index", "middle", "ring", "little")
-        ),
     )
 ]
 STIFF = [
@@ -137,51 +143,14 @@ STIFF = [
         (f"{side}.sc", f"{side}.ac"),
     )
 ]
-# A relaxed hand in its own axes, as shares of its length: to the fingers, to the
-# thumb, out of the palm.
-TIPS = {
-    "thumb": (0.576, 0.361, 0.213),
-    "index": (0.897, 0.150, 0.197),
-    "middle": (0.894, 0.000, 0.277),
-    "ring": (0.794, -0.123, 0.301),
-    "little": (0.650, -0.231, 0.277),
-}
 
 
 def test_the_lines_are_the_chains_written_out_here():
     want = {pair for chain in CHAINS for pair in itertools.pairwise(chain)}
     assert set(LINKS) == want
-    assert len(LINKS) == len(want) == 26 + 2 + 2 * (2 + 3 + 2 + 1 + 5 * 4)
-    hands = {
-        pair
-        for chain in CHAINS
-        if "wrist" in chain[0]
-        for pair in itertools.pairwise(chain)
-    }
-    assert set(RIGID) == hands | set(STIFF)
-    assert len(RIGID) == 2 * (20 + 10 + 1)
-
-
-@pytest.mark.parametrize("build", BUILDS)
-def test_the_tips_of_a_free_hand_stand_where_the_table_puts_them(build):
-    sizes = BUILDS[build]
-    stance = replace(UPRIGHT, arms=((-70, -70, -70), (70, 70, 70)))
-    points = skeleton(stance, sizes)
-    chest = frame(points, "shoulder", "waist", "chest")
-    for side in SIDES:
-        along, thumb, out = fine.palm(points, side, chest, sizes)
-        wrist = points[f"{side}.wrist"]
-        assert along == pytest.approx(unit(minus(points[f"{side}.hand"], wrist)))
-        for digit, spot in TIPS.items():
-            off = minus(points[f"{side}.{digit}.tip"], wrist)
-            here = tuple(dot(off, axis) / sizes.arm[2] for axis in (along, thumb, out))
-            assert here == pytest.approx(spot, abs=0.002), (side, digit)
-        # A bone of a finger is shorter than the one before, and none is folded.
-        for digit in ("index", "middle", "ring", "little"):
-            chain = [points[f"{side}.{digit}.{k}"] for k in FINGER]
-            bones = [dist(a, b) for a, b in itertools.pairwise(chain)]
-            assert bones == sorted(bones, reverse=True) and bones[-1] > 0
-            assert dist(wrist, chain[-1]) > dist(wrist, chain[0])
+    assert len(LINKS) == len(want) == 26 + 2 + 2 * (2 + 3 + 2 + 1)
+    assert set(RIGID) == set(STIFF)
+    assert len(RIGID) == len(STIFF) == 2 * (10 + 1)
 
 
 # Lengths
@@ -224,23 +193,9 @@ def test_every_size_follows_the_build(build):
         skeleton(UPRIGHT),
     )
     for a, b in RIGID:
-        scale = (
-            sizes.arm[2] / FLAT.arm[2] if "wrist" in a or a.count(".") == 2 else None
+        assert dist(here[a], here[b]) == pytest.approx(
+            sizes.shoulder / FLAT.shoulder * dist(base[a], base[b])
         )
-        scale = scale or sizes.shoulder / FLAT.shoulder
-        assert dist(here[a], here[b]) == pytest.approx(scale * dist(base[a], base[b]))
-    for side in SIDES:
-        tips = [here[f"{side}.{digit}.tip"] for digit in DIGITS]
-        reach = [dist(here[f"{side}.wrist"], tip) for tip in tips]
-        assert 0.6 * sizes.arm[2] < max(reach) <= sizes.arm[2]
-
-
-def test_the_straight_middle_finger_ends_at_the_hand_end():
-    knuckle, spread, bones, _ = fine.FINGERS["middle"]
-    way = (cos(radians(spread)), sin(radians(spread)), 0)
-    tip = tuple(k + sum(bones) * c for k, c in zip(knuckle, way, strict=True))
-    assert dist(tip, (1, 0, 0)) < 0.005
-    assert dist(fine.HAND["middle"][0], knuckle) == 0
 
 
 @pytest.mark.parametrize("name, build", CASES)
@@ -261,7 +216,7 @@ def test_the_vertebrae_follow_each_other_down_the_back(name, build):
 
     def place(p):
         best = min(
-            (dist(p, fine.nearest(p, a, b)), i, a, b)
+            (dist(p, nearest(p, a, b)), i, a, b)
             for i, (a, b) in enumerate(itertools.pairwise(line))
         )
         _, i, a, b = best
@@ -298,7 +253,7 @@ def test_the_spine_stays_in_the_back_of_the_trunk(name, build):
     line = [points[k] for k in fine.AXIS]
     for key in (*SPINE, "sacrum"):
         gap = min(
-            dist(points[key], fine.nearest(points[key], a, b))
+            dist(points[key], nearest(points[key], a, b))
             for a, b in itertools.pairwise(line)
         )
         assert gap < 0.62 * sizes.shoulder, key
@@ -350,7 +305,7 @@ def test_the_girdle_follows_a_rising_arm(side, build):
         if RAISE[0] <= angle and angle + 5 <= RAISE[1]
     ]
     assert min(inside) > 0.1
-    assert 0.6 * UPWARD < turns[-1] - turns[0] < 1.6 * UPWARD
+    assert turns[-1] - turns[0] == pytest.approx(UPWARD, abs=1e-6)
     assert heights == sorted(heights)
     # The end of the collar bone comes up its circle.
     assert heights[-1] - heights[0] > 0.04 * sizes.shoulder
@@ -417,99 +372,14 @@ def test_left_is_the_left_of_the_front_picture():
     assert points["sternum"][2] > 0 and points["xiphoid"][2] > 0
     for side in SIDES:
         assert points[f"{side}.sc"][2] > 0 > points[f"{side}.medial"][2]
-        assert points[f"{side}.thumb.tip"][2] > points[f"{side}.little.tip"][2]
         assert abs(points[f"{side}.sc"][0]) < abs(points[f"{side}.ac"][0])
 
 
-# The hands
-
-
-@pytest.mark.parametrize(
-    "name, side, target",
-    [
-        ("akimbo", "left", "waist"),
-        ("akimbo", "right", "waist"),
-        ("wind", "left", "head"),
-    ],
-)
-@pytest.mark.parametrize("build", BUILDS)
-def test_a_palm_on_the_body_faces_it(name, side, target, build):
-    sizes, points = BUILDS[build], whole(name, build)
-    chest = frame(points, "shoulder", "waist", "chest")
-    _, _, out = fine.palm(points, side, chest, sizes)
-    middle = fine.mix(points[f"{side}.wrist"], points[f"{side}.hand"], 0.5)
-    spot = points[target]
-    if target != "head":
-        spot = fine.nearest(middle, points["pelvis"], points[target])
-    assert dot(out, unit(minus(spot, middle))) > (0.3 if target == "head" else 0.7)
-    curl = minus(points[f"{side}.middle.tip"], points[f"{side}.middle.mcp"])
-    assert dot(curl, out) > 0
-
-
-def test_the_thumb_of_a_free_hand_points_up_and_ahead():
-    hang = skeleton(replace(UPRIGHT, depth=Depth(head=0)))
-    out = skeleton(replace(UPRIGHT, arms=((-90, -90, -90), (90, 90, 90))))
-    depth = Depth(arms=((0, 80, 80), (0, 80, 80)))
-    ahead = skeleton(replace(UPRIGHT, depth=depth))
-    for side in SIDES:
-        thumb = minus(hang[f"{side}.thumb.tip"], hang[f"{side}.little.tip"])
-        assert thumb[2] > 10 and abs(thumb[1]) < 0.5 * thumb[2]
-        thumb = minus(out[f"{side}.thumb.tip"], out[f"{side}.little.tip"])
-        assert thumb[1] > 5 and thumb[2] > 5
-        thumb = minus(ahead[f"{side}.thumb.tip"], ahead[f"{side}.little.tip"])
-        assert thumb[1] > 10
-
-
-def pointing(way, off=0.0):
-    """An upright figure whose arms are straight and point one way of the trunk.
-
-    `way` is outward, up, ahead. `off` turns the arms by so many degrees more.
-    """
-    x, y, z = unit(way)
-    plane = degrees(atan2(x, -y))
-    depth = degrees(asin(max(-1, min(1, z)))) + off
-    return replace(
-        UPRIGHT,
-        arms=((-plane,) * 3, (plane,) * 3),
-        depth=Depth(head=0, arms=((depth,) * 3,) * 2, feet=(90, 90)),
-    )
-
-
-@pytest.mark.parametrize(
-    "way",
-    [fine.WAY, tuple(-c for c in fine.WAY), (1, 0, 0.25), (0.3, 0.6, 0.74)],
-)
-def test_a_hand_that_points_along_the_way_of_the_thumb_has_a_thumb(way):
-    stance = pointing(way)
-    joints = solve(stance)
-    for side, sign in zip(SIDES, (-1, 1)):
-        hand = unit(minus(joints[f"{side}.hand"], joints[f"{side}.wrist"]))
-        assert hand == pytest.approx(unit((sign * way[0], way[1], way[2])), abs=1e-6)
-    points = skeleton(stance)
-    assert all(isfinite(c) for p in points.values() for c in p)
-    for off in (1e-6, -1e-6, 1e-3):
-        near = pointing(way, off)
-        moved = max(dist(a, b) for a, b in zip(solve(near).values(), joints.values()))
-        there = skeleton(near)
-        fine_moved = max(dist(there[k], points[k]) for k in points)
-        assert fine_moved < 4 * moved + 1e-9
-
-
-def test_the_arms_of_the_first_review_have_their_thumbs():
-    base = replace(UPRIGHT, depth=Depth(head=0))
-    angle = degrees(asin(0.25))
-    rows = []
-    for off in (-1e-6, 0, 1e-6):
-        depth = Depth(head=0, arms=((angle + off, 0, 0),) * 2, feet=(90, 90))
-        stance = replace(base, arms=((-90,) * 3, (90,) * 3), depth=depth)
-        assert audit(solve(stance)) == []
-        rows.append(skeleton(stance))
-    for there in rows[1:]:
-        assert max(dist(there[k], rows[0][k]) for k in there) < 1e-4
+# Small changes
 
 
 @pytest.mark.parametrize("build", BUILDS)
-def test_small_changes_of_a_pose_move_the_fingers_a_little(build):
+def test_small_changes_of_a_pose_move_the_fine_points_a_little(build):
     sizes = BUILDS[build]
     for name in ALL:
         stance = posed(name, build)
@@ -526,43 +396,35 @@ def test_small_changes_of_a_pose_move_the_fingers_a_little(build):
             assert max(dist(there[k], here[k]) for k in here) < 20 * moved + 1e-9, name
 
 
-# The fingers and the drawn head and trunk
+# The blade and the drawn rib cage
+
+FLOOR = {"standard": 0.767, "tall": 0.772, "broad": 0.748, "child": 0.764}
+"""How deep a point of a blade lies in the drawn rib cage at its worst, in the
+poses of each build. 1 is the surface. docs/skeleton.md has it as a limit."""
+MOVING = 0.897
+"""The same at the worst frame of the movements."""
 
 
-def skull(points, stance, sizes, p):
-    """Where p is in the drawn head: under 1 is inside. Written out on its own."""
-    beside, top, face = fine.crown(stance)
-    off = minus(p, points["head"])
-    temple = hypot(*sizes.temple)
-    return hypot(
-        *(
-            dot(off, axis) / (temple * r)
-            for axis, r in zip((beside, top, face), (0.819, 1.177, 1.024), strict=True)
-        )
-    )
-
-
-def bones(points, side):
-    for digit, joints in DIGITS.items():
-        chain = [f"{side}.wrist", *(f"{side}.{digit}.{k}" for k in joints)]
-        yield from itertools.pairwise(chain)
-
-
-def outside(points, stance, sizes, label):
-    around = tuple(fine.shells(points, stance, sizes))
-    assert len(around) == 3
+def blades(stance, sizes):
+    """The least depth of the points of both blades, and of a side that hangs."""
+    joints = solve(stance, sizes)
+    points = detail(joints, stance, sizes)
+    _, ribs, _ = shells(joints, stance, sizes)
+    low = hang = 9.0
     for side in SIDES:
-        for a, b in bones(points, side):
-            first = a.endswith("wrist")
-            for i in range(8 if first else 0, 9):
-                p = fine.mix(points[a], points[b], i / 8)
-                assert skull(points, stance, sizes, p) >= 1, (label, a, b)
-                assert min(fine.depth(p, s) for s in around) >= 1, (label, a, b)
+        here = min(depth(points[f"{side}.{k}"], ribs) for k in BLADE)
+        low = min(low, here)
+        if fine.raised(joints, side, ribs[1]) == 0:
+            hang = min(hang, here)
+    return low, hang
 
 
-@pytest.mark.parametrize("name, build", CASES)
-def test_no_finger_enters_the_drawn_head_or_trunk(name, build):
-    outside(whole(name, build), posed(name, build), BUILDS[build], name)
+@pytest.mark.parametrize("build", BUILDS)
+def test_the_blades_go_no_deeper_into_the_ribs_than_they_do_now(build):
+    found = [blades(posed(name, build), BUILDS[build]) for name in ALL]
+    assert min(low for low, _ in found) >= FLOOR[build] - 0.001
+    # Under an arm that hangs the blade lies outside.
+    assert min(hang for _, hang in found) > 1.1
 
 
 @cache
@@ -572,44 +434,38 @@ def played(name, build):
 
 @pytest.mark.parametrize("build", BUILDS)
 @pytest.mark.parametrize("name", MOVES)
-def test_the_fingers_of_a_movement_neither_jump_nor_enter_the_body(name, build):
+def test_the_fine_points_of_a_movement_do_not_jump(name, build):
     sizes = BUILDS[build]
     row = [skeleton(stance, sizes) for stance in played(name, build)]
     joints = set(solve(played(name, build)[0], sizes))
     assert jumps([{k: p for k, p in f.items() if k in joints} for f in row]) == []
     assert jumps(row) == []
-    for i, (stance, points) in enumerate(zip(played(name, build), row)):
-        outside(points, stance, sizes, (name, i))
+    found = [blades(stance, sizes) for stance in played(name, build)]
+    assert min(low for low, _ in found) >= MOVING - 0.001
+    assert min(hang for _, hang in found) > 1.1
 
 
 def test_the_shells_are_the_drawn_head_and_trunk():
-    assert len(fine.RIBS) == 5 and len(fine.HIPS) == 3
+    assert len(RIBS) == 5 and len(HIPS) == 3
     for sizes in BUILDS.values():
         points = solve(UPRIGHT, sizes)
-        head, ribs, hips = fine.shells(points, UPRIGHT, sizes)
+        head, ribs, hips = shells(points, UPRIGHT, sizes)
         temple = hypot(*sizes.temple)
         assert head[2] == pytest.approx(
             tuple(temple * c for c in (0.819, 1.177, 1.024))
         )
-        assert fine.depth(points["head"], head) == 0
+        assert depth(points["head"], head) == 0
         top = fine.plus(points["head"], head[1][1], 1.177 * temple)
-        assert fine.depth(top, head) == pytest.approx(1)
-        assert fine.depth(fine.mix(points["waist"], points["chest"], 0.59), ribs) == 0
-        side = fine.plus(
-            fine.mix(points["waist"], points["chest"], 0.59), ribs[1][0], sizes.shoulder
-        )
-        assert fine.depth(side, ribs) == pytest.approx(1 / 0.868)
+        assert depth(top, head) == pytest.approx(1)
+        middle = mix(points["waist"], points["chest"], 0.59)
+        assert depth(middle, ribs) == 0
+        side = fine.plus(middle, ribs[1][0], sizes.shoulder)
+        assert depth(side, ribs) == pytest.approx(1 / 0.868)
         wide = fine.plus(
-            fine.mix(points["pelvis"], points["waist"], 0.139), hips[1][0], sizes.pelvis
+            mix(points["pelvis"], points["waist"], 0.139), hips[1][0], sizes.pelvis
         )
-        assert fine.depth(wide, hips) == pytest.approx(1 / 0.770)
-        assert fine.depth(points["left.ankle"], ribs) > 1e6
-        assert fine.clear(side, (ribs,), (1, 0, 0)) == side
-        inside = fine.mix(points["waist"], points["chest"], 0.5)
-        moved = fine.clear(
-            fine.plus(inside, ribs[1][0], 5), (head, ribs, hips), (1, 0, 0)
-        )
-        assert fine.depth(moved, ribs) == pytest.approx(1 + fine.PAD)
+        assert depth(wide, hips) == pytest.approx(1 / 0.770)
+        assert depth(points["left.ankle"], ribs) > 1e6
 
 
 # The whole figure turns and moves

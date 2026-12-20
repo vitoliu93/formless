@@ -180,7 +180,7 @@ def test_the_command_draws_a_pose_of_a_build(tmp_path, monkeypatch, capsys):
     assert set(report["inferred"]) == INFERRED
     want = solve(stand(INTENTS["late"], build=BUILDS["child"]), BUILDS["child"])
     assert {k: tuple(report["points"][k]) for k in want} == want
-    assert "T6" in report["points"] and "left.index.tip" in report["points"]
+    assert "T6" in report["points"] and "left.medial" in report["points"]
     with pytest.raises(SystemExit):
         views.main(["nobody"])
     capsys.readouterr()

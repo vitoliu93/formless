@@ -4,7 +4,8 @@ A model ratio passes when it lies inside the range of the captured people.
 The forearm is not scored: the CMU template sets the wrist, it is not measured.
 
 The retarget error has no pass mark. FLOOR is the same error when each person wears
-the mean lengths of the other people, the best a single set of lengths can do.
+the mean lengths of the other people. It is a leave-one-out reference, not the
+least error that one set of lengths can have.
 """
 
 import hashlib

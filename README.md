@@ -63,9 +63,9 @@ uv run python -m formless.paint_study
 uv run python -m formless.views late --build child
 ```
 
-把一个姿态画成五机位骨架图，输出到 `output/views/`：正面、侧面、斜前方、俯视、仰视。图里有关节、脊柱、肩带和手指。姿态名取自意图和新姿态，`--build` 换人物比例。同名 `.json` 保存全部点的坐标和推定点的名单。连续动作的五机位动画由 `formless.motion` 输出。
+把一个姿态画成五机位骨架图，输出到 `output/views/`：正面、侧面、斜前方、俯视、仰视。图里有关节、脊柱和肩带。姿态名取自意图和新姿态，`--build` 换人物比例。同名 `.json` 保存全部点的坐标和推定点的名单。连续动作的五机位动画由 `formless.motion` 输出。
 
-全仓库只有一套骨架。肩带、脊柱和手指由[细节层](src/formless/detail.py)从已解出的姿态推出，坐标、单位、左右和推法见[骨架约定](docs/skeleton.md)。[摄像机](src/formless/camera.py)输出像素坐标和轴向深度。线框透视可见，按图元深度近似遮挡，未做人体表面碰撞检测。
+全仓库只有一套骨架。肩带和脊柱由[细节层](src/formless/detail.py)从已解出的姿态推出，坐标、单位、左右和推法见[骨架约定](docs/skeleton.md)。[摄像机](src/formless/camera.py)输出像素坐标和轴向深度。线框透视可见，按图元深度近似遮挡，未做人体表面碰撞检测。
 
 ## 真人对照
 

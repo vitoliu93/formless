@@ -61,7 +61,7 @@ def check(frames: Sequence[Stance], keys: Sequence[Key], fps: int = 30, build: B
 
 - `NAME.gif`：铅笔稿动画。
 - `NAME.png`：等间隔抽 8 帧的合图。
-- `NAME-views.gif`：同一段动作的五机位骨架动画。每一帧只算一次，五个机位读同一帧，画出关节和[细节层](skeleton.md)的肩带、脊柱、手指。相机绕第一帧的人物定向，退到全段每一帧都在画面内，之后不动。`--yaw` 不改变这份动画：五台相机总是绕人物自己的正面。
+- `NAME-views.gif`：同一段动作的五机位骨架动画。五个机位共用同一帧的姿态，画出关节和[细节层](skeleton.md)的肩带、脊柱。相机绕第一帧的人物定向，退到全段每一帧都在画面内，之后不动。`--yaw` 不改变这份动画：五台相机总是绕人物自己的正面。
 - `NAME-frames.json`：逐帧关节坐标。
 
 `--build` 换[人物比例](intent.md#人物比例)，`--yaw` 换铅笔稿的[机位](intent.md#机位)。
