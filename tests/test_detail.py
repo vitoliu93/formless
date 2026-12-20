@@ -20,7 +20,6 @@ from formless.detail import (
     RIGID,
     SPINE,
     UPRIGHT,
-    UPWARD,
     detail,
     frame,
     skeleton,
@@ -305,7 +304,7 @@ def test_the_girdle_follows_a_rising_arm(side, build):
         if RAISE[0] <= angle and angle + 5 <= RAISE[1]
     ]
     assert min(inside) > 0.1
-    assert turns[-1] - turns[0] == pytest.approx(UPWARD, abs=1e-6)
+    assert turns[-1] - turns[0] == pytest.approx(27, abs=1e-6)
     assert heights == sorted(heights)
     # The end of the collar bone comes up its circle.
     assert heights[-1] - heights[0] > 0.04 * sizes.shoulder
@@ -385,15 +384,20 @@ def test_small_changes_of_a_pose_move_the_fine_points_a_little(build):
         stance = posed(name, build)
         here = whole(name, build)
         joints = solve(stance, sizes)
-        for i, by in itertools.product(range(2), (1e-4, -1e-4)):
+        for i, bone, by in itertools.product(range(2), (0, 2), (1e-4, -1e-4)):
             arms = [list(a) for a in stance.arms]
-            arms[i][2] += by
+            arms[i][bone] += by
             near = replace(stance, arms=tuple(tuple(a) for a in arms))
             moved = max(
                 dist(a, b) for a, b in zip(solve(near, sizes).values(), joints.values())
             )
             there = skeleton(near, sizes)
-            assert max(dist(there[k], here[k]) for k in here) < 20 * moved + 1e-9, name
+            shift = max(dist(there[k], here[k]) for k in here if k not in joints)
+            if bone:
+                # The hand does not move the spine or the girdle.
+                assert shift < 1e-9, name
+            else:
+                assert shift < 20 * moved + 1e-9, name
 
 
 # The blade and the drawn rib cage
