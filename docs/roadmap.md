@@ -58,9 +58,9 @@ Phase 3 到 5 的底层能力已经做出来，各自还没有画进人物成图
 | 同一意图换人物比例 | [BUILDS](../src/formless/builds.py) | [意图合同 · 人物比例](intent.md#人物比例) |
 | 成图换机位，含背面 | [shot](../src/formless/lens.py)、`--yaw`、`--around` | [意图合同 · 机位](intent.md#机位) |
 | 用关键姿态摆连续动作，含迈步 | [MOVES](../src/formless/moves.py) | [动作合同](motion.md) |
-| 通用人形搬到精细骨架的坐标系 | [bridge](../src/formless/bridge.py) | [换算约定](bridge.md) |
+| 任意姿态的肩带、脊柱、手指和五机位图 | [detail](../src/formless/detail.py)、[views](../src/formless/views.py) | [骨架约定](skeleton.md) |
 
-仍是两套骨架。通用人形负责姿态和动作；[精细骨架](body.md)有肩带、脊椎和手指，只有[触额动画](lift.md)一段专用动作。两者的手臂比例不同，专用动作不能套到别的姿态上。通用人形的 `left` 是画面左，精细骨架的 `left` 是人物左，换算时不能按同名字段复制。
+只有一套骨架。通用人形负责姿态和动作；肩带、脊柱和手指由细节层从任意姿态推出，用同一套坐标、单位、左右和比例。`left` 始终指人物正对观察者时画面的左侧。肩胛骨的滑动、手掌的转角和手指的弯曲是推定的，见[骨架约定](skeleton.md)。
 
 留给以后的打磨：落脚先跟后掌、铅笔稿的俯视和仰视、发型和衣服随人变、手不穿过头发和裙子。
 

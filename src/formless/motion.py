@@ -1003,37 +1003,16 @@ def axis(row: Sequence[Points]) -> tuple[float, float]:
     return x, z
 
 
-def moved(stance: Stance, first: Stance, build: Build):
-    """One frame for the five cameras, in the place that the first frame sets.
+def five(stance: Stance, build: Build, set_up) -> Image.Image:
+    """One frame for the five cameras. The stage and so the ground stay."""
+    from .views import BG, VIEWS, H, W, body, render
 
-    The fine rig puts each pelvis over the origin. Here the ground must stay.
-    """
-    from .bridge import MM, Fine, facing, row, sticks
-
-    points, start = solve(stance, build), solve(first, build)
-    own, fixed = facing(points), facing(start)
-    off = minus(points["pelvis"], start["pelvis"])
-
-    def carry(q):
-        v = plus((0, 0, 0), own[0], q[0])
-        v = plus(plus(v, own[1], q[2]), off, MM)
-        return dot(v, fixed[0]), q[1], dot(v, fixed[1])
-
-    _, joints, how = row("", stance, build)
-    joints = Fine({k: carry(p) for k, p in joints.items()}, joints.inferred)
-    shells = {
-        k: (lambda q, f=f: carry(f(q))) for k, f in how.items() if k != "skeleton"
-    }
-    return joints, {"skeleton": partial(sticks, joints), **shells}
-
-
-def five(stance: Stance, first: Stance, build: Build, cams) -> Image.Image:
-    from .views import BG, VIEWS, H, W, render
-
-    _, how = moved(stance, first, build)
-    page = Image.new("RGB", (W * len(cams) // 2, H // 2 + 30), BG)
-    for i, ((name, yaw, pitch), cam) in enumerate(zip(VIEWS, cams, strict=True)):
-        im = render(cam, scale=1, touching=False, **how)
+    shown = body(stance, build)
+    page = Image.new("RGB", (W * len(VIEWS) // 2, H // 2 + 30), BG)
+    for i, ((name, yaw, pitch), cam) in enumerate(
+        zip(VIEWS, set_up.cameras(), strict=True)
+    ):
+        im = render(cam, shown, set_up, scale=1)
         page.paste(
             im.resize((W // 2, H // 2), Image.Resampling.LANCZOS), (i * W // 2, 30)
         )
@@ -1042,7 +1021,7 @@ def five(stance: Stance, first: Stance, build: Build, cams) -> Image.Image:
 
 
 def caption(page, spot, text, size, ink="#e4edf0"):
-    from .lift_movie import font
+    from .views import font
 
     ImageDraw.Draw(page).text(spot, text, ink, font=font(size), anchor="mm")
 
@@ -1076,9 +1055,9 @@ def contact_sheet(images, fps: int) -> Image.Image:
 
 
 def main(argv=None):
-    from .bridge import cameras
     from .lens import shot
     from .moves import MOVES
+    from .views import body, stage
 
     parser = argparse.ArgumentParser(description="Draw a movement frame by frame.")
     parser.add_argument("name", choices=MOVES)
@@ -1110,10 +1089,11 @@ def main(argv=None):
         "frames": [joints[id(s)] for s in frames],
     }
     (OUT / f"{name}-frames.json").write_text(json.dumps(data))
-    cams = cameras([moved(s, frames[0], build)[0] for s in unique])
+    first = [s for s in unique if s is frames[0]]
+    set_up = stage([body(s, build) for s in first + unique])
     with ProcessPoolExecutor() as pool:
         drawn = pool.map(partial(pencil, build=build), turned)
-        seen = pool.map(partial(five, first=frames[0], build=build, cams=cams), unique)
+        seen = pool.map(partial(five, build=build, set_up=set_up), unique)
         pencils, views = (
             dict(zip(map(id, unique), images, strict=True)) for images in (drawn, seen)
         )

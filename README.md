@@ -59,13 +59,13 @@ uv run python -m formless.paint_study
 
 ## 三维骨架与摄像机
 
-[抬手触额五机位动画](docs/lift.md)：运行 `uv run python -m formless.lift_movie`。
+```sh
+uv run python -m formless.views late --build child
+```
 
-新版[肩带、脊柱与双手对照](docs/body.md)：运行 `uv run python -m formless.body_study`。原版入口保留。
+把一个姿态画成五机位骨架图，输出到 `output/views/`：正面、侧面、斜前方、俯视、仰视。图里有关节、脊柱、肩带和手指。姿态名取自意图和新姿态，`--build` 换人物比例。同名 `.json` 保存全部点的坐标和推定点的名单。连续动作的五机位动画由 `formless.motion` 输出。
 
-在 macOS 运行 `uv run python -m formless.views`。打开 `output/camera/five.png`。下排为原投影局部放大三倍，绿色标记始终置顶，不能用标记判断遮挡。前臂长度按单个 470 × 900 视窗计算。
-
-[三维骨架](src/formless/rig3d.py)用毫米记录固定姿态。人物左手食指末端位于头部椭球的额部。正面相机在 +Z，Y 为水平环绕角，P 为俯仰角，单位为度。五个机位距目标 3550 毫米，焦距 1550 像素。[摄像机](src/formless/camera.py)输出像素坐标和轴向深度。`output/camera/pose.json` 保存一份空间坐标及五组投影。骨架为手设示例，不是从单张照片反算。线框透视可见，按图元深度近似遮挡，未做人体表面碰撞检测。
+全仓库只有一套骨架。肩带、脊柱和手指由[细节层](src/formless/detail.py)从已解出的姿态推出，坐标、单位、左右和推法见[骨架约定](docs/skeleton.md)。[摄像机](src/formless/camera.py)输出像素坐标和轴向深度。线框透视可见，按图元深度近似遮挡，未做人体表面碰撞检测。
 
 ## 真人对照
 

@@ -61,7 +61,7 @@ def check(frames: Sequence[Stance], keys: Sequence[Key], fps: int = 30, build: B
 
 - `NAME.gif`：铅笔稿动画。
 - `NAME.png`：等间隔抽 8 帧的合图。
-- `NAME-views.gif`：同一段动作的五机位骨架动画。每一帧只算一次，五个机位读同一帧，经 [bridge](bridge.md) 换算后用 `views.py` 的画法画出。
+- `NAME-views.gif`：同一段动作的五机位骨架动画。每一帧只算一次，五个机位读同一帧，画出关节和[细节层](skeleton.md)的肩带、脊柱、手指。相机按第一帧定位，之后不动。
 - `NAME-frames.json`：逐帧关节坐标。
 
 `--build` 换[人物比例](intent.md#人物比例)，`--yaw` 换[机位](intent.md#机位)。

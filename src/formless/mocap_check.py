@@ -12,12 +12,10 @@ import json
 from math import dist
 from pathlib import Path
 
-from .body3d import BODY
-from .measurement import landmarks
+from .detail import UPRIGHT
+from .mannequin import solve
 from .mocap import joints, motion, skeleton
-from .rig3d import POSE
 from .single_view import SEGMENTS
-from .stances import STANCES, build
 
 OUT = Path("output/mocap")
 URL = "http://mocap.cs.cmu.edu/subjects/{0}/{1}"
@@ -74,11 +72,7 @@ def shape(r) -> dict[str, float]:
     }
 
 
-MODELS = {
-    "rig3d": ratios(POSE),
-    "body3d": ratios(BODY),
-    "二维预设": ratios(landmarks(build(STANCES["waiting"]))),
-}
+MODELS = {"通用人形": ratios(solve(UPRIGHT))}
 
 
 def retarget(points, model, rest):
