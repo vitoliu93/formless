@@ -4,7 +4,8 @@ A model ratio passes when it lies inside the range of the captured people.
 The forearm is not scored: the CMU template sets the wrist, it is not measured.
 
 The retarget error has no pass mark. FLOOR is the same error when each person wears
-the mean lengths of the other people, the best a single set of lengths can do.
+the mean lengths of the other people. It is a leave-one-out reference, not the
+least error that one set of lengths can have.
 """
 
 import hashlib
@@ -12,12 +13,10 @@ import json
 from math import dist
 from pathlib import Path
 
-from .body3d import BODY
-from .measurement import landmarks
+from .detail import UPRIGHT
+from .mannequin import solve
 from .mocap import joints, motion, skeleton
-from .rig3d import POSE
 from .single_view import SEGMENTS
-from .stances import STANCES, build
 
 OUT = Path("output/mocap")
 URL = "http://mocap.cs.cmu.edu/subjects/{0}/{1}"
@@ -74,11 +73,7 @@ def shape(r) -> dict[str, float]:
     }
 
 
-MODELS = {
-    "rig3d": ratios(POSE),
-    "body3d": ratios(BODY),
-    "二维预设": ratios(landmarks(build(STANCES["waiting"]))),
-}
+MODELS = {"通用人形": ratios(solve(UPRIGHT))}
 
 
 def retarget(points, model, rest):

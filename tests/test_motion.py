@@ -558,15 +558,20 @@ def test_no_name_of_a_movement_or_a_pose_in_the_module():
 
 
 def test_the_ground_stays_in_the_five_pictures():
+    from formless.views import body, stage
+
     frames = played("stride")
-    start = motion.moved(frames[0], frames[0], FLAT)[0]
+    set_up = stage([body(s) for s in frames])
+    cams = set_up.cameras()
+    start = solve(frames[0])
     first = spans("stride")[1][1]
     for s in frames[: first + 1]:
-        now, how = motion.moved(s, frames[0], FLAT)
+        shown = body(s)
+        assert {k: shown.points[k] for k in start} == solve(s)
         for k in ("ankle", "heel", "toe"):
-            # The fine rig calls the picture's right side the subject's left.
-            assert dist(now[f"left.{k}"], start[f"left.{k}"]) < 1
-        assert how["hips"]((0, 935, 0))[1] == pytest.approx(now["pelvis"][1], abs=1)
+            for cam in cams:
+                here = cam.project(shown.points[f"right.{k}"])
+                assert dist(here, cam.project(start[f"right.{k}"])) < 1
 
 
 def test_the_command_writes_four_files(tmp_path, monkeypatch, capsys):

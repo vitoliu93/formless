@@ -1,15 +1,18 @@
 import pytest
 
 from formless.camera import Camera
-from formless.rig3d import POSE
-from formless.single_view import RIG, SEGMENTS, read
+from formless.mannequin import solve
+from formless.single_view import MODEL, SEGMENTS, read
+from formless.space import TURNED
+
+POSE = solve(TURNED["wind"])
 
 SCALE = 0.4
 VIEWS = {"front": 0, "oblique": 35, "side": 80}
 
 
 def photo(yaw):
-    far = Camera((0, 900, 0), 1e7, yaw, 0, SCALE * 1e7, (500, 500))
+    far = Camera((0, 600, 0), 1e10, yaw, 0, SCALE * 1e10, (500, 500))
     joints = {name for pair in SEGMENTS.values() for name in pair}
     return {name: far.project(POSE[name])[:2] for name in joints}
 
@@ -29,7 +32,7 @@ def test_true_bones_fit_every_view(marks):
 @pytest.mark.parametrize("factor", [0.5, 0.9, 1.1, 2])
 @pytest.mark.parametrize("bone", ["left.thigh", "right.forearm", "shoulders"])
 def test_a_wrong_bone_still_fits(marks, bone, factor):
-    r = read(marks, RIG | {bone: RIG[bone] * factor})
+    r = read(marks, MODEL | {bone: MODEL[bone] * factor})
     assert not r["short"]
 
 
@@ -37,7 +40,7 @@ def test_upright_reference_catches_only_short_bones():
     marks = photo(0)
     marks["left.knee"] = (marks["left.hip"][0], marks["left.hip"][1] + 100)
     marks["left.ankle"] = (marks["left.knee"][0], marks["left.knee"][1] + 100)
-    model = RIG | {"left.thigh": 250, "left.shank": 250}
+    model = MODEL | {"left.thigh": 250, "left.shank": 250}
     ok = read(marks, model, ["left.thigh"])
     assert ok["scale"] == pytest.approx(0.4)
     assert not ok["short"]

@@ -1,12 +1,13 @@
-"""What one photograph can say about bone lengths. Lengths in mm, marks in px.
+"""What one photograph can say about bone lengths. Lengths in units, marks in px.
 
-The camera is scaled orthographic: px = scale * mm, depth is not observed.
+The camera is scaled orthographic: px = scale * length, depth is not observed.
 A segment that looks short can be a short bone or a bone that tilts in depth.
 """
 
 from math import acos, degrees, dist
 
-from .rig3d import POSE
+from .detail import UPRIGHT
+from .mannequin import solve
 
 SEGMENTS = {
     f"{side}.{name}": (f"{side}.{a}", f"{side}.{b}")
@@ -27,10 +28,11 @@ def lengths(points) -> dict[str, float]:
     return {k: dist(points[a], points[b]) for k, (a, b) in SEGMENTS.items()}
 
 
-RIG = lengths(POSE)
+MODEL = lengths(solve(UPRIGHT))
+"""The bones of the mannequin. Multiply by detail.MM for millimetres."""
 
 
-def read(marks, model=RIG, upright=()):
+def read(marks, model=MODEL, upright=()):
     """Return the scale, each segment's tilt in degrees, and the segments that do not fit.
 
     Without `upright` the scale is the smallest one that fits every marked segment.

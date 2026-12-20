@@ -1,14 +1,24 @@
-"""Five orbit cameras, one world-space rig. Depth-sorted diagnostic drawing."""
+"""Five orbit cameras on the one skeleton. Depth-sorted diagnostic drawing.
 
+The cameras stand in the frame of the mannequin and turn about its own front.
+docs/skeleton.md has the rules.
+"""
+
+import argparse
+import itertools
 import json
-from dataclasses import asdict
-from math import ceil, cos, dist, pi, sin
+from dataclasses import dataclass, replace
+from functools import lru_cache
+from math import atan2, ceil, cos, degrees, dist, hypot, pi, radians, sin
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
 from .camera import Camera
-from .rig3d import BONES, HEAD, POSE, RADII
+from .detail import AXIS, GIRDLE, LINKS, SPINE, Detail, cross, skeleton
+from .intent import unit
+from .mannequin import FLAT, Build, Point
+from .shells import EARS, HIPS, NOSE, RIBS, SKULL, shells
 
 VIEWS = (
     ("正面", 0, 0),
@@ -19,35 +29,223 @@ VIEWS = (
 )
 W, H = 470, 900
 S = 3
+AIM = 610
+"""Height at which every camera looks."""
+AWAY = 2490
+FOCAL = 1550
 BG = "#101923"
 LINE = "#344352"
 WHITE = "#e4edf0"
 PALE = "#9bb3c6"
 GOLD = "#ffac55"
-MINT = "#50f2ce"
-OUT = Path("output/camera")
+BLUE = "#6fc7ff"
+PINK = "#ff8892"
+GUESS = "#b58cff"
+OUT = Path("output/views")
+
+BALL = 12
+"""Radius of the largest mark of a joint."""
+MARGIN = 6
+"""Room in pixels between a drawn mark and the edge of a picture."""
+TILE = 105
+"""Side of one square of the ground."""
+UP = (0, 1, 0)
 
 
-def camera(yaw, pitch):
-    return Camera((0, 870, 0), 3550, yaw, pitch, 1550, (W / 2, H / 2))
+@lru_cache
+def font(n):
+    return ImageFont.truetype("/System/Library/Fonts/STHeiti Medium.ttc", n)
+
+
+@dataclass(frozen=True)
+class Body:
+    """One figure to draw: its points and the frames of its three shells."""
+
+    points: Detail
+    torso: tuple
+    hips: tuple
+    head: tuple
+    build: Build
+
+
+def body(stance, build: Build = FLAT) -> Body:
+    points = skeleton(stance, build)
+    head, ribs, hips = shells(points, stance, build)
+    return Body(points, ribs[1], hips[1], head[1], build)
+
+
+def level(v):
+    if hypot(v[0], v[2]) < 1e-6:
+        raise ValueError("骨盆或肩没有水平方向，判断不出人朝哪")
+    return unit((v[0], 0, v[2]))
+
+
+def facing(points) -> float:
+    """The yaw of a camera that stands in front of the figure.
+
+    The hips and the shoulders give the line across the body. At turn 0 the figure
+    faces the viewer and `right` is picture right.
+    """
+    lines = [
+        level(tuple(b - a for a, b in zip(points[f"left.{k}"], points[f"right.{k}"])))
+        for k in ("hip", "shoulder")
+    ]
+    side = level(tuple(a + b for a, b in zip(*lines, strict=True)))
+    ahead = cross(side, UP)
+    return degrees(atan2(ahead[0], ahead[2]))
+
+
+@dataclass(frozen=True)
+class Stage:
+    """Where the five cameras look, and the yaw of the one in front."""
+
+    x: float
+    z: float
+    yaw: float
+    away: float = AWAY
+
+    def camera(self, yaw, pitch) -> Camera:
+        return Camera(
+            (self.x, AIM, self.z),
+            self.away,
+            self.yaw + yaw,
+            pitch,
+            FOCAL,
+            (W / 2, H / 2),
+        )
+
+    def cameras(self) -> list[Camera]:
+        return [self.camera(yaw, pitch) for _, yaw, pitch in VIEWS]
+
+    def ground(self, a, b) -> Point:
+        """A point of the ground: `a` to the right of the front camera, `b` to it."""
+        c, s = cos(radians(self.yaw)), sin(radians(self.yaw))
+        return self.x + a * c + b * s, 0.0, self.z - a * s + b * c
+
+
+def rings(shown: Body):
+    """The drawn trunk: for the chest and for the hips, rings of 32 points."""
+    p, build = shown.points, shown.build
+    for low, high, axes, wide, levels in (
+        ("waist", "chest", shown.torso, build.shoulder, RIBS),
+        ("pelvis", "waist", shown.hips, build.pelvis, HIPS),
+    ):
+        at = placed(p[low], axes, (wide, dist(p[low], p[high]), wide))
+        yield [
+            [at((rx * cos(i * pi / 16), t, rz * sin(i * pi / 16))) for i in range(32)]
+            for t, rx, rz in levels
+        ]
+
+
+def skull(shown: Body):
+    """The drawn head: a point of its surface by two angles, and a point by place."""
+    head = placed(shown.points["head"], shown.head, (hypot(*shown.build.temple),) * 3)
+
+    def at(a, b):
+        return head(
+            (SKULL[0] * cos(a) * sin(b), SKULL[1] * sin(a), SKULL[2] * cos(a) * cos(b))
+        )
+
+    return at, head
+
+
+def drawn(shown: Body):
+    """Everything that `render` draws of a figure: a point and the radius of its mark."""
+    yield from ((q, BALL) for q in shown.points.values())
+    for shell in rings(shown):
+        yield from ((q, 1.7) for ring in shell for q in ring)
+    at, head = skull(shown)
+    yield from (
+        (at(i * pi / 20, j * pi / 16), 1.4) for i in range(-10, 11) for j in range(32)
+    )
+    yield head(NOSE), 2.8
+    yield from ((head(ear), 8.4) for ear in EARS)
+
+
+def stage(bodies) -> Stage:
+    """Cameras about the first figure, moved back until every drawn mark is inside."""
+    first = bodies[0].points
+    set_up = Stage(first["pelvis"][0], first["pelvis"][2], facing(first))
+    cloud = [mark for shown in bodies for mark in drawn(shown)]
+
+    def inside(cam):
+        for q, r in cloud:
+            u, v, z = cam.project(q)
+            pad = MARGIN + cam.focal * r / z
+            if not (pad < u < W - pad and pad < v < H - pad):
+                return False
+        return True
+
+    def fits(tried):
+        return all(map(inside, tried.cameras()))
+
+    if not fits(set_up):
+        x, z = (
+            (min(c) + max(c)) / 2 for c in ([q[i] for q, _ in cloud] for i in (0, 2))
+        )
+        set_up = replace(set_up, x=x, z=z)
+    while not fits(set_up):
+        set_up = replace(set_up, away=set_up.away * 1.02)
+    return set_up
 
 
 def blend(a, b, t):
     return tuple(x + (y - x) * t for x, y in zip(a, b, strict=True))
 
 
-def render(
-    cam,
-    skeleton=None,
-    scale=S,
-    *,
-    torso=None,
-    hips=None,
-    head=None,
-    touching=True,
-):
-    """`torso`, `hips` and `head` move the drawn shells. The head follows the torso."""
-    head = head or torso
+def placed(origin, axes, sizes):
+    def at(q):
+        return tuple(
+            o + sum(k * c * axis[i] for k, c, axis in zip(sizes, q, axes, strict=True))
+            for i, o in enumerate(origin)
+        )
+
+    return at
+
+
+def sticks(points: Detail, tube, ball):
+    """The skeleton: pale limbs, the `left` arm in gold, pink spine, blue girdle."""
+    fine = {"sternum", "xiphoid", "sacrum", *SPINE}
+    arm = {f"left.{k}" for k in ("shoulder", "elbow", "wrist", "hand")}
+    for side in ("left", "right"):
+        for chain, thick in (
+            ("shoulder elbow wrist hand", 5.6),
+            ("hip knee ankle", 5.6),
+        ):
+            names = [f"{side}.{k}" for k in chain.split()]
+            for a, b in itertools.pairwise(names):
+                hot = a in arm
+                tube(points[a], points[b], 7 if hot else thick, GOLD if hot else PALE)
+        for a, b in (("ankle", "heel"), ("heel", "toe"), ("toe", "ankle")):
+            tube(points[f"{side}.{a}"], points[f"{side}.{b}"], 5.6, PALE)
+    tube(points["left.hip"], points["right.hip"], 5.6, PALE)
+    for a, b in LINKS:
+        key = b.split(".")[-1]
+        if b in fine and a in ("head", *fine):
+            c, r = (PINK, 4.9) if a not in ("T3", "sternum") else (PALE, 2.8)
+        elif key in GIRDLE or key == "shoulder" or a == "sternum":
+            c, r = BLUE, 4.2 if key == "ac" else 2.8
+        else:
+            c, r = PALE, 2.8
+        tube(points[a], points[b], r, c)
+    for name, p in points.items():
+        key = name.split(".")[-1]
+        if name == "head":
+            continue
+        rim = GUESS if name in points.inferred else None
+        if name in fine and name not in ("sternum", "xiphoid"):
+            ball(p, 7, PINK)
+        elif key in GIRDLE or name in fine:
+            ball(p, 6.3, rim or BLUE)
+        elif name in AXIS:
+            ball(p, 8.4, WHITE)
+        else:
+            small = key in ("toe", "heel", "hand", "wrist")
+            ball(p, 8.4 if small else BALL, GOLD if name in arm else WHITE)
+
+
+def render(cam: Camera, shown: Body, set_up: Stage, scale=S) -> Image.Image:
+    """One camera's picture of one figure on the ground of the stage."""
     im = Image.new("RGB", (W * scale, H * scale), BG)
     d = ImageDraw.Draw(im)
 
@@ -55,162 +253,132 @@ def render(
         return (round(q[0] * scale), round(q[1] * scale))
 
     for i in range(-3, 4):
-        for a, b in [
-            ((i * 150, 0, -420), (i * 150, 0, 420)),
-            ((-420, 0, i * 150), (420, 0, i * 150)),
-        ]:
-            d.line([xy(cam.project(a)), xy(cam.project(b))], "#223141", scale)
+        for a, b in (((i, -2.8), (i, 2.8)), ((-2.8, i), (2.8, i))):
+            ends = [set_up.ground(TILE * u, TILE * v) for u, v in (a, b)]
+            d.line([xy(cam.project(q)) for q in ends], "#223141", scale)
     queue = []
 
-    def add(depth, kind, pts, c, r=0):
-        queue.append((depth, kind, pts, c, r))
-
     def tube(a, b, r, c):
-        n = ceil(dist(a, b) / 18)
+        n = max(1, ceil(dist(a, b) / 12.6))
         u = cam.project(a)
         for i in range(1, n + 1):
             v = cam.project(blend(a, b, i / n))
-            add((u[2] + v[2]) / 2 - r, "line", [xy(u), xy(v)], c, r)
+            queue.append(((u[2] + v[2]) / 2 - r, "line", [xy(u), xy(v)], c, r))
             u = v
 
     def ball(p, r, c):
         q = cam.project(p)
-        add(q[2] - r, "ball", xy(q), c, r)
+        queue.append((q[2] - r, "ball", xy(q), c, r))
 
-    def loop(points, c, r):
-        for a, b in zip(points, points[1:] + points[:1]):
+    def loop(ring, c, r):
+        for a, b in zip(ring, ring[1:] + ring[:1]):
             tube(a, b, r, c)
 
-    if skeleton:
-        skeleton(tube, ball)
-    else:
-        for a, b in BONES:
-            hot = a in ("left.shoulder", "left.elbow", "left.wrist") and b != "neck"
-            tube(POSE[a], POSE[b], 10 if hot else 8, GOLD if hot else PALE)
-        for name, p in POSE.items():
-            if name in ("head", "forehead", "left.index"):
-                continue
-            hot = name in ("left.shoulder", "left.elbow", "left.wrist")
-            ball(
-                p,
-                14 if name.endswith(("toe", "heel", "index")) else 19,
-                GOLD if hot else WHITE,
-            )
-    for levels in [
-        [
-            (1430, 90, 54),
-            (1370, 153, 95),
-            (1280, 158, 108),
-            (1190, 128, 82),
-            (1160, 108, 70),
-        ],
-        [(1030, 138, 90), (958, 151, 94), (872, 99, 72)],
-    ]:
-        last = None
-        for y, rx, rz in levels:
-            ring = [
-                (rx * cos(i * pi / 16), y, rz * sin(i * pi / 16)) for i in range(32)
-            ]
-            if move := torso if y > 1100 else hips:
-                ring = [move(q) for q in ring]
-            loop(ring, "#718c9e", 2.4)
-            if last:
-                for i in range(0, 32, 4):
-                    tube(last[i], ring[i], 2, "#50697c")
-            last = ring
-
-    def world(p):
-        return head(p) if head else p
-
-    def skull(a, b):
-        return world(
-            (
-                RADII[0] * cos(a) * sin(b),
-                HEAD[1] + RADII[1] * sin(a),
-                HEAD[2] + RADII[2] * cos(a) * cos(b),
-            )
-        )
+    sticks(shown.points, tube, ball)
+    for shell in rings(shown):
+        for ring in shell:
+            loop(ring, "#718c9e", 1.7)
+        for last, ring in itertools.pairwise(shell):
+            for i in range(0, 32, 4):
+                tube(last[i], ring[i], 1.4, "#50697c")
+    surface, head = skull(shown)
 
     for i in range(-10, 10):
         for j in range(32):
             a, b = (i + 0.5) * pi / 20, (j + 0.5) * pi / 16
-            points = [
-                cam.project(skull(x * pi / 20, y * pi / 16))
+            corners = [
+                cam.project(surface(x * pi / 20, y * pi / 16))
                 for x, y in [(i, j), (i, j + 1), (i + 1, j + 1), (i + 1, j)]
             ]
             k = 0.52 + 0.22 * sin(a) + 0.18 * cos(a) * cos(b) - 0.12 * cos(a) * sin(b)
             color = tuple(round(v * k) for v in (177, 202, 218))
-            add(sum(q[2] for q in points) / 4, "face", [xy(q) for q in points], color)
+            depth = sum(q[2] for q in corners) / 4
+            queue.append((depth, "face", [xy(q) for q in corners], color, 0))
     for a in (0, 0.42):
-        loop([skull(a, j * pi / 32) for j in range(64)], WHITE, 2)
+        loop([surface(a, j * pi / 32) for j in range(64)], WHITE, 1.4)
     for i in range(-9, 9):
-        tube(skull(i * pi / 20, 0), skull((i + 1) * pi / 20, 0), 2, WHITE)
-    nose = world((0, 1577, 137))
-    for p in [skull(0.08, 0), skull(-0.25, 0.16), skull(-0.25, -0.16)]:
-        tube(p, nose, 4, WHITE)
-    for x in (-80, 80):
-        ball(world((x, 1590, 10)), 12, PALE)
+        tube(surface(i * pi / 20, 0), surface((i + 1) * pi / 20, 0), 1.4, WHITE)
+    for q in [surface(0.08, 0), surface(-0.25, 0.16), surface(-0.25, -0.16)]:
+        tube(q, head(NOSE), 2.8, WHITE)
+    for ear in EARS:
+        ball(head(ear), 8.4, PALE)
 
-    for z, kind, points, c, r in sorted(queue, key=lambda a: -a[0]):
+    for z, kind, spots, c, r in sorted(queue, key=lambda a: -a[0]):
         radius = max(1, round(scale * cam.focal * r / z))
         if kind == "face":
-            d.polygon(points, c)
+            d.polygon(spots, c)
         elif kind == "line":
-            d.line(points, c, 2 * radius)
-            for pt in points:
-                d.circle(pt, radius, c)
+            d.line(spots, c, 2 * radius)
+            for spot in spots:
+                d.circle(spot, radius, c)
         else:
-            d.circle(points, radius, c, BG, width=scale)
-            if not skeleton or radius > 3 * scale:
-                d.circle(points, radius * 0.37, BG)
-    if touching:
-        contact = xy(cam.project(world(POSE["forehead"])))
-        d.circle(contact, (3 if skeleton else 6) * scale, MINT, BG, width=scale)
+            d.circle(spots, radius, c or WHITE, BG, width=scale)
+            if radius > 3 * scale:
+                d.circle(spots, radius * 0.37, BG)
     return im
 
 
-def main():
-    OUT.mkdir(parents=True, exist_ok=True)
-    page = Image.new("RGB", (W * 5, 1410), BG)
+def board(rows, path):
+    """Each row: a label and a figure. All rows share the cameras of the first."""
+    top, side = 120, 60
+    page = Image.new("RGB", (side + W * len(VIEWS), top + H * len(rows)), BG)
     d = ImageDraw.Draw(page)
 
-    def text(x, y, s, n, c=WHITE, en=False):
-        font = ImageFont.truetype(
-            "/System/Library/Fonts/" + ("SFNSMono.ttf" if en else "STHeiti Medium.ttc"),
-            n,
-        )
-        d.text((x, y), s, c, font=font, anchor="lm")
+    def text(x, y, s, n=28, c=WHITE):
+        d.text((x, y), s, c, font=font(n), anchor="mm")
 
-    text(32, 55, "抬手触额    /    同一骨架，五个机位", 42)
-    text(1460, 55, "抬手侧", 26, GOLD)
-    text(1610, 55, "指尖与额头接触点", 26, MINT)
-    text(2010, 55, "FORMLESS    3D", 30, PALE, True)
-    report = {"world_mm": dict(POSE), "views": []}
-    for i, (name, yaw, pitch) in enumerate(VIEWS):
-        cam = camera(yaw, pitch)
-        pts = {k: cam.project(p) for k, p in POSE.items()}
-        length = dist(pts["left.elbow"][:2], pts["left.wrist"][:2])
-        report["views"].append(
-            {"camera": asdict(cam), "points": pts, "forearm_px": length}
+    for i, (label, c) in enumerate(
+        (
+            ("橙：left 一侧的手臂", GOLD),
+            ("粉：脊柱", PINK),
+            ("蓝：肩带", BLUE),
+            ("紫：推定的点", GUESS),
         )
-        x = i * W
-        frame = render(cam)
-        page.paste(frame.resize((W, H), Image.Resampling.LANCZOS), (x, 202))
-        u, v, _ = pts["forehead"]
-        a = round(u * S) - 260
-        b = round(v * S) - 104
-        page.paste(frame.crop((a, b, a + W - 44, b + 224)), (x + 22, 1118))
-        d.rectangle((x + 22, 1118, x + W - 23, 1341), outline=LINE, width=2)
-        text(x + 30, 150, name, 36)
-        text(x + 201, 150, f"Y {yaw:02}°   P {pitch:+03}°", 23, PALE, True)
-        text(x + 38, 1376, "前臂投影", 23, PALE)
-        text(x + 260, 1376, f"{length:.1f} px", 25, GOLD, True)
-        if i:
-            d.line((x, 106, x, 1396), LINE, 2)
-    d.line((20, 104, 2330, 104), LINE, 2)
-    page.save(OUT / "five.png")
-    page.resize((1510, 906), Image.Resampling.LANCZOS).save(OUT / "preview.png")
-    (OUT / "pose.json").write_text(json.dumps(report, indent=2))
+    ):
+        text(side + W * (i + 0.5), 34, label, 26, c)
+    set_up = stage([shown for _, shown in rows])
+    for i, ((name, yaw, pitch), cam) in enumerate(
+        zip(VIEWS, set_up.cameras(), strict=True)
+    ):
+        x = side + i * W
+        text(x + W / 2, 88, f"{name}  {abs(pitch or yaw)}°")
+        for j, (_, shown) in enumerate(rows):
+            im = render(cam, shown, set_up)
+            page.paste(im.resize((W, H), Image.Resampling.LANCZOS), (x, top + j * H))
+        d.line((x, 60, x, page.height), LINE, 2)
+    for j, (label, _) in enumerate(rows):
+        d.line((0, top + j * H, page.width, top + j * H), LINE, 2)
+        for k, char in enumerate(label):
+            text(side / 2, top + (j + 0.5) * H + 34 * (k - len(label) / 2), char)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    page.save(path)
+
+
+def main(argv=None):
+    from .builds import BUILDS, LABELS
+    from .intent import stand
+    from .poses import POSES
+    from .space import INTENTS
+
+    intents = INTENTS | POSES
+    parser = argparse.ArgumentParser(description="Draw a pose from five cameras.")
+    parser.add_argument("pose", choices=intents)
+    parser.add_argument("--build", choices=BUILDS, default="standard")
+    args = parser.parse_args(argv)
+    build = BUILDS[args.build]
+    try:
+        shown = body(stand(intents[args.pose], build=build), build)
+    except ValueError as error:
+        parser.error(f"{args.pose}（{args.build}）：{error}")
+    name = args.pose if args.build == "standard" else f"{args.pose}-{args.build}"
+    board([(LABELS[args.build], shown)], OUT / f"{name}.png")
+    report = {
+        "build": args.build,
+        "points": shown.points,
+        "inferred": sorted(shown.points.inferred),
+    }
+    (OUT / f"{name}.json").write_text(json.dumps(report, indent=2))
+    print(OUT / f"{name}.png")
 
 
 if __name__ == "__main__":
