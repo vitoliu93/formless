@@ -565,7 +565,7 @@ def test_the_ground_stays_in_the_five_pictures():
     cams = set_up.cameras()
     start = solve(frames[0])
     first = spans("stride")[1][1]
-    for s in frames[: first + 1 : 6]:
+    for s in frames[: first + 1]:
         shown = body(s)
         assert {k: shown.points[k] for k in start} == solve(s)
         for k in ("ankle", "heel", "toe"):

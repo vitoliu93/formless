@@ -15,9 +15,24 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from .camera import Camera
-from .detail import AXIS, GIRDLE, LINKS, SPINE, Detail, cross, frame, skeleton
-from .intent import nod, unit
-from .mannequin import FLAT, Build, Depth, Point
+from .detail import (
+    AXIS,
+    EARS,
+    GIRDLE,
+    HIPS,
+    LINKS,
+    NOSE,
+    RIBS,
+    SKULL,
+    SPINE,
+    Detail,
+    cross,
+    crown,
+    frame,
+    skeleton,
+)
+from .intent import unit
+from .mannequin import FLAT, Build, Point
 
 VIEWS = (
     ("正面", 0, 0),
@@ -42,20 +57,10 @@ PINK = "#ff8892"
 GUESS = "#b58cff"
 OUT = Path("output/views")
 
-# Rings of the drawn trunk: the share of its bone, then half the width and half
-# the depth. The chest counts in half shoulder widths, the hips in pelvis widths.
-RIBS = (
-    (1.082, 0.495, 0.297),
-    (0.885, 0.841, 0.522),
-    (0.590, 0.868, 0.593),
-    (0.295, 0.703, 0.451),
-    (0.197, 0.593, 0.385),
-)
-HIPS = ((0.576, 0.704, 0.459), (0.139, 0.770, 0.480), (-0.382, 0.505, 0.367))
-# The drawn head, in lengths of the temple of the build: across, up, ahead.
-SKULL = (0.819, 1.177, 1.024)
-NOSE = (0, -0.235, 1.249)
-EARS = ((-0.819, -0.102, -0.051), (0.819, -0.102, -0.051))
+BALL = 12
+"""Radius of the largest mark of a joint."""
+MARGIN = 6
+"""Room in pixels between a drawn mark and the edge of a picture."""
 TILE = 105
 """Side of one square of the ground."""
 UP = (0, 1, 0)
@@ -79,13 +84,11 @@ class Body:
 
 def body(stance, build: Build = FLAT) -> Body:
     points = skeleton(stance, build)
-    _, beside, jaw = nod(replace(stance, depth=stance.depth or Depth()), "right")
-    crown = tuple(-c for c in jaw)
     return Body(
         points,
         frame(points, "shoulder", "waist", "chest"),
         frame(points, "hip", "pelvis", "waist"),
-        (beside, crown, cross(beside, crown)),
+        crown(stance),
         build,
     )
 
@@ -139,25 +142,66 @@ class Stage:
         return self.x + a * c + b * s, 0.0, self.z - a * s + b * c
 
 
+def rings(shown: Body):
+    """The drawn trunk: for the chest and for the hips, rings of 32 points."""
+    p, build = shown.points, shown.build
+    for low, high, axes, wide, levels in (
+        ("waist", "chest", shown.torso, build.shoulder, RIBS),
+        ("pelvis", "waist", shown.hips, build.pelvis, HIPS),
+    ):
+        at = placed(p[low], axes, (wide, dist(p[low], p[high]), wide))
+        yield [
+            [at((rx * cos(i * pi / 16), t, rz * sin(i * pi / 16))) for i in range(32)]
+            for t, rx, rz in levels
+        ]
+
+
+def skull(shown: Body):
+    """The drawn head: a point of its surface by two angles, and a point by place."""
+    head = placed(shown.points["head"], shown.head, (hypot(*shown.build.temple),) * 3)
+
+    def at(a, b):
+        return head(
+            (SKULL[0] * cos(a) * sin(b), SKULL[1] * sin(a), SKULL[2] * cos(a) * cos(b))
+        )
+
+    return at, head
+
+
+def drawn(shown: Body):
+    """Everything that `render` draws of a figure: a point and the radius of its mark."""
+    yield from ((q, BALL) for q in shown.points.values())
+    for shell in rings(shown):
+        yield from ((q, 1.7) for ring in shell for q in ring)
+    at, head = skull(shown)
+    yield from (
+        (at(i * pi / 20, j * pi / 16), 1.4) for i in range(-10, 11) for j in range(32)
+    )
+    yield head(NOSE), 2.8
+    yield from ((head(ear), 8.4) for ear in EARS)
+
+
 def stage(bodies) -> Stage:
-    """Cameras about the first figure, moved back until every figure is inside."""
+    """Cameras about the first figure, moved back until every drawn mark is inside."""
     first = bodies[0].points
     set_up = Stage(first["pelvis"][0], first["pelvis"][2], facing(first))
-    cloud = [p for shown in bodies for p in shown.points.values()]
-    for shown in bodies:
-        x, y, z = shown.points["head"]
-        r = 1.25 * hypot(*shown.build.temple)
-        cloud += [(x + a, y + b, z + a) for a in (-r, r) for b in (-r, r)]
+    cloud = [mark for shown in bodies for mark in drawn(shown)]
 
     def inside(cam):
-        spots = [cam.project(p) for p in cloud]
-        return all(12 < u < W - 12 and 12 < v < H - 12 for u, v, _ in spots)
+        for q, r in cloud:
+            u, v, z = cam.project(q)
+            pad = MARGIN + cam.focal * r / z
+            if not (pad < u < W - pad and pad < v < H - pad):
+                return False
+        return True
 
     def fits(tried):
         return all(map(inside, tried.cameras()))
 
     if not fits(set_up):
-        x, z = ((min(c) + max(c)) / 2 for c in ([p[i] for p in cloud] for i in (0, 2)))
+        x, z = (
+            (min(c) + max(c)) / 2 for c in ([q[i] for q, _ in cloud] for i in (0, 2))
+        )
         set_up = replace(set_up, x=x, z=z)
     while not fits(set_up):
         set_up = replace(set_up, away=set_up.away * 1.02)
@@ -220,7 +264,7 @@ def sticks(points: Detail, tube, ball):
             ball(p, 8.4, WHITE)
         else:
             small = key in ("toe", "heel", "hand", "wrist")
-            ball(p, 8.4 if small else 12, GOLD if name in arm else WHITE)
+            ball(p, 8.4 if small else BALL, GOLD if name in arm else WHITE)
 
 
 def render(cam: Camera, shown: Body, set_up: Stage, scale=S) -> Image.Image:
@@ -254,34 +298,19 @@ def render(cam: Camera, shown: Body, set_up: Stage, scale=S) -> Image.Image:
             tube(a, b, r, c)
 
     sticks(shown.points, tube, ball)
-    p, build = shown.points, shown.build
-    for low, high, axes, wide, levels in (
-        ("waist", "chest", shown.torso, build.shoulder, RIBS),
-        ("pelvis", "waist", shown.hips, build.pelvis, HIPS),
-    ):
-        at = placed(p[low], axes, (wide, dist(p[low], p[high]), wide))
-        last = None
-        for t, rx, rz in levels:
-            ring = [
-                at((rx * cos(i * pi / 16), t, rz * sin(i * pi / 16))) for i in range(32)
-            ]
+    for shell in rings(shown):
+        for ring in shell:
             loop(ring, "#718c9e", 1.7)
-            if last:
-                for i in range(0, 32, 4):
-                    tube(last[i], ring[i], 1.4, "#50697c")
-            last = ring
-    head = placed(p["head"], shown.head, (hypot(*build.temple),) * 3)
-
-    def skull(a, b):
-        return head(
-            (SKULL[0] * cos(a) * sin(b), SKULL[1] * sin(a), SKULL[2] * cos(a) * cos(b))
-        )
+        for last, ring in itertools.pairwise(shell):
+            for i in range(0, 32, 4):
+                tube(last[i], ring[i], 1.4, "#50697c")
+    surface, head = skull(shown)
 
     for i in range(-10, 10):
         for j in range(32):
             a, b = (i + 0.5) * pi / 20, (j + 0.5) * pi / 16
             corners = [
-                cam.project(skull(x * pi / 20, y * pi / 16))
+                cam.project(surface(x * pi / 20, y * pi / 16))
                 for x, y in [(i, j), (i, j + 1), (i + 1, j + 1), (i + 1, j)]
             ]
             k = 0.52 + 0.22 * sin(a) + 0.18 * cos(a) * cos(b) - 0.12 * cos(a) * sin(b)
@@ -289,10 +318,10 @@ def render(cam: Camera, shown: Body, set_up: Stage, scale=S) -> Image.Image:
             depth = sum(q[2] for q in corners) / 4
             queue.append((depth, "face", [xy(q) for q in corners], color, 0))
     for a in (0, 0.42):
-        loop([skull(a, j * pi / 32) for j in range(64)], WHITE, 1.4)
+        loop([surface(a, j * pi / 32) for j in range(64)], WHITE, 1.4)
     for i in range(-9, 9):
-        tube(skull(i * pi / 20, 0), skull((i + 1) * pi / 20, 0), 1.4, WHITE)
-    for q in [skull(0.08, 0), skull(-0.25, 0.16), skull(-0.25, -0.16)]:
+        tube(surface(i * pi / 20, 0), surface((i + 1) * pi / 20, 0), 1.4, WHITE)
+    for q in [surface(0.08, 0), surface(-0.25, 0.16), surface(-0.25, -0.16)]:
         tube(q, head(NOSE), 2.8, WHITE)
     for ear in EARS:
         ball(head(ear), 8.4, PALE)

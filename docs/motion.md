@@ -48,7 +48,7 @@ def check(frames: Sequence[Stance], keys: Sequence[Key], fps: int = 30, build: B
 | `touch` | 垂臂 → 触额 → 保持 → 放下 | 接触的建立和解除 |
 | `fold` | 垂臂 → 抱臂 | 换一种接触也能用 |
 | `stride` | 站立 → 重心移到一只脚 → 另一只脚迈出 → 落地 | 换支撑脚 |
-| `walk` | 向前走两步后站定：两只脚都落在起点前方至少 0.3 个腿长处 | 人能走出去，不是原地换脚 |
+| `walk` | 向前走四步后站定：两只脚都落在起点前方至少 0.3 个腿长处 | 人能走出去，不是原地换脚 |
 
 另加两段自选动作，至少一段用到手臂侧张或歪头。
 
@@ -61,10 +61,12 @@ def check(frames: Sequence[Stance], keys: Sequence[Key], fps: int = 30, build: B
 
 - `NAME.gif`：铅笔稿动画。
 - `NAME.png`：等间隔抽 8 帧的合图。
-- `NAME-views.gif`：同一段动作的五机位骨架动画。每一帧只算一次，五个机位读同一帧，画出关节和[细节层](skeleton.md)的肩带、脊柱、手指。相机按第一帧定位，之后不动。
+- `NAME-views.gif`：同一段动作的五机位骨架动画。每一帧只算一次，五个机位读同一帧，画出关节和[细节层](skeleton.md)的肩带、脊柱、手指。相机绕第一帧的人物定向，退到全段每一帧都在画面内，之后不动。`--yaw` 不改变这份动画：五台相机总是绕人物自己的正面。
 - `NAME-frames.json`：逐帧关节坐标。
 
-`--build` 换[人物比例](intent.md#人物比例)，`--yaw` 换[机位](intent.md#机位)。
+`--build` 换[人物比例](intent.md#人物比例)，`--yaw` 换铅笔稿的[机位](intent.md#机位)。
+
+现有七段动作：`touch`、`fold`、`stride`、`walk`、`stroll`、`hail`、`mull`。`walk` 和 `stroll` 各走四步。七段 × 四套比例共 28 组，每组的关节和细节点都没有突跳。
 
 ## 连着走
 

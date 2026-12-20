@@ -1,7 +1,8 @@
 """Five cameras on the one skeleton."""
 
 import json
-from math import dist
+from dataclasses import replace
+from math import dist, hypot, pi
 
 import pytest
 
@@ -47,16 +48,52 @@ def test_left_is_picture_left_in_the_front_view_however_the_figure_stands(angle)
     assert seen["sternum"][0] < seen["T6"][0]
 
 
+GROUND = {(16, 25, 35), (34, 49, 65)}
+"""The colours that may touch the edge of a picture: the paper and the ground."""
+
+
+def edge(im):
+    w, h = im.size
+    px = im.load()
+    rim = {px[x, y] for x in range(w) for y in (0, 1, h - 2, h - 1)}
+    return rim | {px[x, y] for y in range(h) for x in (0, 1, w - 2, w - 1)}
+
+
 @pytest.mark.parametrize("build", BUILDS)
-@pytest.mark.parametrize("name", ["late", "laces", "arms_out"])
-def test_every_camera_sees_the_whole_figure(name, build):
+@pytest.mark.parametrize("name", INTENTS | POSES)
+def test_every_camera_sees_all_that_is_drawn(name, build):
     sizes = BUILDS[build]
     shown = body(stand((INTENTS | POSES)[name], build=sizes), sizes)
-    cams = stage([shown]).cameras()
+    set_up = stage([shown])
+    cams = set_up.cameras()
     assert len(cams) == len(VIEWS)
+    marks = list(views.drawn(shown))
+    assert len(marks) == len(shown.points) + 8 * 32 + 21 * 32 + 1 + 2
     for cam in cams:
-        for u, v, depth in map(cam.project, shown.points.values()):
-            assert 12 < u < W - 12 and 12 < v < H - 12 and depth > 0
+        for q, r in marks:
+            u, v, depth = cam.project(q)
+            pad = cam.focal * r / depth
+            assert depth > 0
+            assert pad < u < W - pad and pad < v < H - pad, name
+        assert edge(render(cam, shown, set_up, scale=1)) <= GROUND, name
+
+
+def test_a_mark_past_the_edge_is_seen_by_the_check():
+    shown = body(stand(POSES["laces"], build=BUILDS["child"]), BUILDS["child"])
+    near = replace(stage([shown]), away=1300)
+    assert not edge(render(near.cameras()[1], shown, near, scale=1)) <= GROUND
+
+
+def test_the_cameras_of_a_movement_hold_every_frame():
+    from formless.motion import play
+    from formless.moves import MOVES
+
+    sizes = BUILDS["child"]
+    bodies = [body(s, sizes) for s in play(MOVES["touch"], build=sizes)]
+    set_up = stage(bodies)
+    for shown in bodies[::8]:
+        for cam in set_up.cameras():
+            assert edge(render(cam, shown, set_up, scale=1)) <= GROUND
 
 
 def test_a_far_figure_moves_the_cameras_back():
@@ -70,8 +107,6 @@ def test_a_far_figure_moves_the_cameras_back():
 
 
 def replace_x(stance, by):
-    from dataclasses import replace
-
     return replace(stance, hip_x=stance.hip_x + by)
 
 
@@ -89,10 +124,41 @@ def test_the_picture_shows_the_shells_and_the_fine_points():
     assert other.tobytes() != im.tobytes()
 
 
-def test_the_shells_follow_the_build():
+def test_the_drawn_head_and_trunk_have_the_sizes_of_the_build():
     for name, sizes in BUILDS.items():
-        shown = body(stand(INTENTS["waiting"], build=sizes), sizes)
+        stance = stand(INTENTS["waiting"], build=sizes)
+        shown = body(stance, sizes)
         p = shown.points
+        chest, hips = views.rings(shown)
+        assert (len(chest), len(hips)) == (5, 3)
+        tall = dist(p["waist"], p["chest"])
+        for ring, (t, rx, rz) in zip(chest, views.RIBS, strict=True):
+            assert len(ring) == 32
+            assert dist(ring[0], ring[16]) == pytest.approx(2 * rx * sizes.shoulder)
+            assert dist(ring[8], ring[24]) == pytest.approx(2 * rz * sizes.shoulder)
+            middle = tuple((a + b) / 2 for a, b in zip(ring[0], ring[16]))
+            assert dist(middle, p["waist"]) == pytest.approx(abs(t) * tall)
+        widest = max(dist(ring[0], ring[16]) for ring in chest)
+        assert 1.5 * sizes.shoulder < widest < 2 * sizes.shoulder, name
+        for ring, (_, rx, rz) in zip(hips, views.HIPS, strict=True):
+            assert dist(ring[0], ring[16]) == pytest.approx(2 * rx * sizes.pelvis)
+            assert dist(ring[8], ring[24]) == pytest.approx(2 * rz * sizes.pelvis)
+        assert max(dist(r[0], r[16]) for r in hips) > 1.4 * sizes.pelvis
+        surface, head = views.skull(shown)
+        temple = hypot(*sizes.temple)
+        assert dist(surface(0, 0), p["head"]) == pytest.approx(1.024 * temple)
+        assert dist(surface(pi / 2, 0), p["head"]) == pytest.approx(1.177 * temple)
+        assert dist(surface(0, pi / 2), p["head"]) == pytest.approx(0.819 * temple)
+        assert dist(head(views.NOSE), p["head"]) > dist(surface(0, 0), p["head"])
+        # The shells go with the figure.
+        depth = replace(stance.depth, hip_z=stance.depth.hip_z + 70)
+        there = body(replace(stance, hip_x=stance.hip_x - 40, depth=depth), sizes)
+        for here, moved in zip(views.drawn(shown), views.drawn(there), strict=True):
+            assert moved[1] == here[1]
+            assert moved[0] == pytest.approx(
+                (here[0][0] - 40, here[0][1], here[0][2] + 70), abs=1e-6
+            )
+        across = dist(p["left.shoulder"], p["right.shoulder"])
         across = dist(p["left.shoulder"], p["right.shoulder"])
         assert across == pytest.approx(2 * sizes.shoulder), name
         for axes in (shown.torso, shown.hips, shown.head):
