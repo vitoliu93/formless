@@ -12,19 +12,22 @@ from .hands import ARM, SKIN, clear, near, retreat, tuck
 from .mannequin import FLAT, Build, Depth, aim, heading, lay, solve, spin
 from .sound import audit, bend, cross, mix, reach
 from .stances import Stance
-from .steady import steady
+from .steady import shift, steady
 
 SIDES = ("left", "right")
 NECK = 90
 TILT = 35
 SPREAD = -30, 150
+SWAY = 0.5
+"""How far the pelvis may move sideways, in widths of the pelvis."""
+BEND = 30
 DENT = 4
 """How deep an arm may press into the head."""
 LABELS = {"left": "左", "right": "右"}
 LEANING = ("wrist", "elbow", "upper_arm")
 LEGWARD = ("knee", "foot")
 PLACES = (
-    *("free", "front", "behind", "brow", "temple", "cheek", "hip"),
+    *("free", "front", "behind", "brow", "temple", "cheek", "cup", "hip"),
     *LEANING,
     *LEGWARD,
 )
@@ -35,6 +38,8 @@ SLACK = 25
 """Wrists that bend less than this are equally good. Then the elbow decides."""
 PROP = 50
 """The same for a wrist that holds the jaw up: it bends back."""
+FOLD = 30
+"""The angle between the upper arm and the forearm of hands that cup the chin."""
 ROUNDS = 4
 """How often the hands and the balance may take turns."""
 
@@ -58,6 +63,8 @@ class Intent:
     twist: float = 12
     spread: tuple[Lean, Lean] = (0, 0)
     tilt: float = 0
+    sway: float = 0
+    bend: float = 0
 
 
 def plus(p, d, k=1.0):
@@ -144,8 +151,33 @@ def lean(stance, tilt):
     """Tilt the bone from the neck to the head. Nothing else moves."""
     a = radians(stance.spine[3])
     limb, out = heading((0, 0, 0), roll(stance, (sin(a), cos(a), 0), tilt))
-    depth = replace(stance.depth, spine=(0, 0, 0, out), tilt=tilt)
+    depth = replace(stance.depth, spine=(*stance.depth.spine[:3], out), tilt=tilt)
     return replace(stance, spine=(*stance.spine[:3], 180 - limb), depth=depth)
+
+
+def curve(stance, bend):
+    """Bend the waist, chest and neck to the `right` side, each more than the last.
+
+    The line of the shoulders turns with the chest.
+    """
+    leans = (bend / 3, 2 * bend / 3, bend)
+    depth = replace(stance.depth, spine=(*leans, stance.depth.spine[3]))
+    return replace(stance, shoulders=stance.shoulders + leans[1], depth=depth)
+
+
+def sway(stance, dz, build):
+    """Move the pelvis to the `right` side over feet that stay.
+
+    The pelvis sinks as little as it must for both legs to reach.
+    """
+    for sink in range(0, round(build.pelvis), 2):
+        try:
+            moved = shift(stance, 0, dz, build, dy=-sink)
+        except ValueError:
+            continue
+        if not any("反折" in f for f in audit(solve(moved, build), build)):
+            return moved
+    raise ValueError(f"骨盆侧移 {dz:g} 时腿够不到脚")
 
 
 def spread(intent):
@@ -200,6 +232,25 @@ def fits(stance, points, side, hand, build):
                 and dot(out, beside) > 0
                 and points[f"{side}.elbow"][1] < points[f"{side}.shoulder"][1]
             )
+        case "cup":
+            face, beside, below = nod(stance, side)
+            shoulder, elbow, wrist, tip = (
+                points[f"{side}.{j}"] for j in ("shoulder", "elbow", "wrist", "hand")
+            )
+            aside = unit(minus(shoulder, points[f"{other}.shoulder"]))
+            end = minus(tip, head)
+            jaw, wide = JAW * build.head, build.temple[0]
+            return (
+                0.6 * jaw <= dot(end, below) <= 1.15 * jaw
+                and dot(end, face) > 0
+                and -0.3 * wide <= dot(end, beside) <= wide
+                and dot(out, below) > dot(end, below)
+                and unit(minus(tip, wrist))[1] > 0.3
+                and unit(minus(elbow, shoulder))[1] <= -0.2
+                and dot(minus(elbow, shoulder), aside) > 0
+                and dot(minus(wrist, elbow), aside) < 0
+                and bend(shoulder, elbow, wrist) >= 120
+            )
         case "hip":
             return (
                 abs(trunk(points, palm) - build.trunk - SKIN * k) <= 2 * k
@@ -252,6 +303,15 @@ def spots(stance, points, side, hand, build):
                     plus(tuple(low / jaw * c for c in below), side_on, flat / wide)
                 )
                 yield plus(plus(points["head"], on), n, skin), n
+        case "cup":
+            face, beside, below = nod(stance, side)
+            wide, jaw = build.temple[0], JAW * build.head
+            for low, aside, ahead in itertools.product(
+                (1.2, 1.3, 1.4), (0.1, 0.3, 0.5, 0.7), (1.1, 1.4, 1.7)
+            ):
+                on = plus(tuple(jaw * low * c for c in below), beside, wide * aside)
+                on = plus(on, face, wide * ahead)
+                yield plus(points["head"], on), unit(on)
         case "hip":
             axis = unit(minus(waist, pelvis))
             for t, a in itertools.product((0.3, 0.5, 0.7, 0.9), range(-60, 61, 20)):
@@ -325,6 +385,11 @@ def cost(points, side, hand):
     """How awkward the arm is. The lowest cost wins."""
     elbow, wrist, tip = (points[f"{side}.{k}"] for k in ("elbow", "wrist", "hand"))
     turn = bend(elbow, wrist, tip)
+    if hand.place == "cup":
+        shoulder = points[f"{side}.shoulder"]
+        angle = 180 - bend(shoulder, elbow, wrist)
+        upper = unit(minus(elbow, shoulder))
+        return abs(angle - FOLD) / 10 + max(turn, PROP) / 40 + 2 * upper[1]
     if hand.place != "cheek":
         return max(turn, SLACK) / 40 + strain(points, side)
     rise = unit(minus(wrist, elbow))[1]
@@ -391,6 +456,8 @@ def search(stance, side, hand, build, met):
     ways_out = (0, -200, 200), (0, 200), (0, 200)
     if hand.place == "cheek":
         ways_out = ((0, -200, 200),) * 3
+    if hand.place == "cup":
+        ways_out = (-200, -100, 0), (-200, -100, 0), (-100, 0, 100, 200, 300)
     pushes = [(x, y, s * z) for x, y, z in itertools.product(*ways_out)]
     best = None
     for (palm, normal), push in itertools.product(
@@ -509,9 +576,17 @@ def arrange(intent: Intent, build: Build = FLAT) -> Stance:
         raise ValueError(f"头相对肩的转动超过 {NECK}°")
     if not abs(intent.tilt) <= TILT:
         raise ValueError(f"头歪的角度 tilt 不能超过 {TILT}°")
+    if not abs(intent.sway) <= SWAY * build.pelvis:
+        raise ValueError(f"骨盆侧移 sway 不能超过 {SWAY * build.pelvis:g}")
+    if not abs(intent.bend) <= BEND:
+        raise ValueError(f"脊柱侧弯 bend 不能超过 {BEND}°")
     turn, head = (90, 90 - intent.twist), intent.look + intent.view
     depth = Depth(arms=spread(intent), turn=turn, head=head)
     stance = replace(intent.body, depth=depth)
+    if intent.bend:
+        stance = curve(stance, intent.bend)
+    if intent.sway:
+        stance = sway(stance, intent.sway, build)
     if intent.tilt:
         stance = lean(stance, intent.tilt)
     wanted = [hand.place for hand in hands.values()]

@@ -113,6 +113,22 @@ def check(aim, points, side, build=FLAT):
         arm = (points[f"{side}.{k}"] for k in ("elbow", "wrist", "hand"))
         assert bend(*arm) <= WRIST
         assert cross(points, build) == []
+    elif hand.place == "cup":
+        tip, wrist = points[f"{side}.hand"], points[f"{side}.wrist"]
+        end = minus(tip, head)
+        jaw, wide = 76 * build.head, build.temple[0]
+        aside = dot(end, ear) * (1 if side == "right" else -1)
+        assert 0.6 * jaw <= dot(end, chin) <= 1.15 * jaw and dot(end, nose) > 0
+        assert -0.3 * wide <= aside <= wide
+        assert dot(out, chin) > dot(end, chin)
+        assert (tip[1] - wrist[1]) / dist(tip, wrist) > 0.3
+        shoulder, elbow = points[f"{side}.shoulder"], points[f"{side}.elbow"]
+        assert (elbow[1] - shoulder[1]) / dist(elbow, shoulder) <= -0.2
+        across = minus(shoulder, points[f"{joint}.shoulder"])
+        assert dot(minus(elbow, shoulder), across) > 0
+        assert dot(minus(wrist, elbow), across) < 0
+        assert bend(shoulder, elbow, wrist) >= 120
+        assert cross(points, build) == []
     elif hand.place == "hip":
         assert part == "躯干" and 4 * k <= skin <= 8 * k
         assert pelvis[1] <= p[1] <= points["waist"][1]
@@ -178,7 +194,7 @@ def test_the_six_figures_keep_their_joints(name):
 
 @pytest.mark.parametrize("side", SIDES)
 @pytest.mark.parametrize(
-    "place", ["free", "front", "behind", "brow", "temple", "cheek", "hip"]
+    "place", ["free", "front", "behind", "brow", "temple", "cheek", "cup", "hip"]
 )
 def test_one_hand_on_a_standing_body(side, place):
     solved(Intent(STAND, **two(side, Hand(place))))
@@ -225,7 +241,7 @@ def test_folded_arms(body):
     assert span(points, *fore) >= 16
 
 
-@pytest.mark.parametrize("place", ["front", "behind", "hip", "temple"])
+@pytest.mark.parametrize("place", ["front", "behind", "hip", "temple", "cup"])
 def test_both_hands_at_the_same_place(place):
     solved(Intent(STAND, Hand(place), Hand(place)))
 
@@ -448,3 +464,67 @@ def test_a_cheek_hand_follows_a_lifted_and_a_lowered_head(side):
     )
     ahead = [palm(p, side)[0] - p["head"][0] for p in (low, level, high)]
     assert ahead[0] > ahead[1] + 5 > ahead[2] + 10
+
+
+def lengths(points):
+    pairs = [("pelvis", "waist"), ("waist", "chest"), ("chest", "neck")]
+    for side in SIDES:
+        pairs += [
+            (f"{side}.{a}", f"{side}.{b}")
+            for a, b in (("hip", "knee"), ("knee", "ankle"))
+        ]
+        pairs += [(f"{side}.{a}", f"{side}.{b}") for a, b in itertools.pairwise(ARM)]
+    return [dist(points[a], points[b]) for a, b in pairs]
+
+
+def feet(points):
+    return [points[f"{side}.ankle"] for side in SIDES]
+
+
+@pytest.mark.parametrize("move", [-30, 30])
+def test_the_pelvis_moves_sideways_over_feet_that_stay(move):
+    still = solve(arrange(Intent(STAND)))
+    moved = solve(arrange(Intent(STAND, sway=move)))
+    for a, b in zip(feet(still), feet(moved), strict=True):
+        assert abs(a[0] - b[0]) <= 0.5
+        assert (
+            abs((b[2] - moved["pelvis"][2]) - (a[2] - still["pelvis"][2]) + move) <= 0.5
+        )
+    assert still["pelvis"][1] - 10 <= moved["pelvis"][1] <= still["pelvis"][1]
+    assert lengths(moved) == pytest.approx(lengths(still), abs=0.01)
+    assert audit(moved) == cross(moved) == []
+
+
+@pytest.mark.parametrize("bend", [-15, 15])
+def test_the_spine_bends_sideways(bend):
+    still = solve(arrange(Intent(STAND)))
+    bent = solve(arrange(Intent(STAND, bend=bend)))
+    side = 1 if bend > 0 else -1
+    lift = [still[k][1] - bent[k][1] for k in ("waist", "chest", "neck")]
+    out = [side * (bent[k][2] - bent["pelvis"][2]) for k in ("waist", "chest", "neck")]
+    assert 0 < out[0] < out[1] < out[2]
+    assert all(d >= 0 for d in lift)
+    low, high = ("right", "left") if bend > 0 else ("left", "right")
+    assert bent[f"{low}.shoulder"][1] < bent[f"{high}.shoulder"][1]
+    assert feet(bent) == feet(still) and bent["pelvis"] == still["pelvis"]
+    assert lengths(bent) == pytest.approx(lengths(still), abs=0.01)
+    assert audit(bent) == cross(bent) == []
+
+
+def test_sway_and_bend_stand_with_both_hands_at_the_chin():
+    body = Stance(
+        500, ((-8, 6), (-18, 14)), (4, 7, 8, 2), -5, 5, ((0, -40, -40),) * 2, None
+    )
+    hands = Hand("cup"), Hand("cup")
+    aim = Intent(body, *hands, look=5, view=80, twist=0, tilt=12, sway=-25, bend=8)
+    points = solve(stand(aim))
+    assert audit(points) == cross(points) == []
+    assert margin(points) >= 15
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "words"), [("sway", 60, "sway"), ("bend", 31, "bend")]
+)
+def test_sway_and_bend_have_limits(field, value, words):
+    with pytest.raises(ValueError, match=words):
+        arrange(Intent(STAND, **{field: value}))

@@ -27,19 +27,19 @@ def pole(points, side):
     return tuple(o - back * a for o, a in zip(out, ahead, strict=True))
 
 
-def shift(stance, dx: float, dz: float, build: Build = FLAT, points=None):
+def shift(stance, dx: float, dz: float, build: Build = FLAT, points=None, dy=0.0):
     """Move the pelvis level over feet that stay. Only the legs change their angles.
 
     `solve` keeps the pelvis at z = 0, so a move of the pelvis along z shows as the
     opposite move of both feet. The hips keep their height, so they also keep their
-    place in the pelvis.
+    place in the pelvis. `dy` lowers or lifts both hips by the same amount.
     """
     points = points or solve(stance, build)
     depth = stance.depth or Depth()
     legs, leans = [], []
     for side in SIDES:
         x, y, z = points[f"{side}.hip"]
-        hip = (x + dx, y, z)
+        hip = (x + dx, y + dy, z)
         x, y, z = points[f"{side}.ankle"]
         ankle = (x, y, z - dz)
         hint = tuple(h + p for h, p in zip(hip, pole(points, side), strict=True))

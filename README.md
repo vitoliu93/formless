@@ -80,7 +80,7 @@ uv run python -m formless.paint_study
 
 ## 摆一个新姿态
 
-在 [poses.py](src/formless/poses.py) 的 `POSES` 里加一条 `Intent`：身体的角度、头的朝向、每只手放哪。手的位置有 `free`、`front`、`behind`、`brow`、`temple`、`cheek`、`hip`、`wrist`、`elbow`、`upper_arm`、`knee`、`foot`。然后运行：
+在 [poses.py](src/formless/poses.py) 的 `POSES` 里加一条 `Intent`：身体的角度、头的朝向、骨盆侧移 `sway`、脊柱侧弯 `bend`、每只手放哪。手的位置有 `free`、`front`、`behind`、`brow`、`temple`、`cheek`、`cup`、`hip`、`wrist`、`elbow`、`upper_arm`、`knee`、`foot`。然后运行：
 
 ```sh
 uv run formless-stances --poses --figures

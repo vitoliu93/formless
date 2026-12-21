@@ -142,7 +142,7 @@ def test_every_figure_passes_the_check_before_a_drawing(build, name):
 @pytest.mark.parametrize("build", OTHERS)
 def test_every_place_holds_on_every_build(build, side):
     sizes = BUILDS[build]
-    standing_places = ("front", "behind", "brow", "temple", "cheek", "hip")
+    standing_places = ("front", "behind", "brow", "temple", "cheek", "cup", "hip")
     cases = [Intent(STAND, **two(side, Hand(p))) for p in standing_places]
     cases += [Intent(STAND, **two(side, Hand(p))) for p in ("wrist", "elbow")]
     cases += [Intent(STAND, **two(side, Hand("upper_arm")))]
@@ -167,6 +167,7 @@ def test_the_distances_of_the_table_follow_the_limbs(limb):
         (STAND, "brow"),
         (STAND, "temple"),
         (STAND, "hip"),
+        (STAND, "cup"),
         (STAND, "wrist"),
         (STAND, "elbow"),
         (STAND, "upper_arm"),
