@@ -36,6 +36,8 @@ uv run pytest -q
 
 没有 libmypaint 时，骨架图仍能画，相关测试自动跳过。所有成图写到 `output/`。
 
+测试默认用全部 CPU 核并行跑，12 核约 5 分钟。要串行跑，加 `-p no:xdist`。
+
 ## 画人
 
 ```sh

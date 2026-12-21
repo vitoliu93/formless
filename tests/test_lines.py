@@ -2,7 +2,6 @@ import ast
 import hashlib
 import inspect
 import sys
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import fields
 from math import dist
 
@@ -144,17 +143,15 @@ def covered(case):
     return case, runs
 
 
-def test_at_most_two_points_in_a_row_lie_under_cover():
-    cases = [
-        (name, body, yaw)
-        for name in INTENTS | POSES
-        for body in BUILDS
-        for yaw in range(0, 360, 45)
-    ]
-    with ProcessPoolExecutor(6) as pool:
-        found = dict(pool.map(covered, cases, chunksize=8))
-    assert len(found) == 416 and any(found.values())
+@pytest.mark.parametrize("body", BUILDS)
+@pytest.mark.parametrize("name", INTENTS | POSES)
+def test_at_most_two_points_in_a_row_lie_under_cover(name, body):
+    found = dict(covered((name, body, yaw)) for yaw in range(0, 360, 45))
     assert not {case: runs for case, runs in found.items() if max(runs, default=0) > 2}
+
+
+def test_some_points_lie_under_cover():
+    assert covered(("laces", "standard", 0))[1]
 
 
 def test_a_line_is_one_continuous_visible_piece(case):

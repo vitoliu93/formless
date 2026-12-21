@@ -1,7 +1,6 @@
 import ast
 import re
 from collections import defaultdict
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from functools import cache
 from inspect import getsource, signature
@@ -518,25 +517,21 @@ def measure(case):
     return case, {rule: rows for rule, rows in wrong.items() if rows}
 
 
-@pytest.fixture(scope="module")
-def sweep():
-    cases = [(n, b, yaw) for n in POSED for b in BUILDS for yaw in YAWS]
-    assert len(cases) == len(POSED) * 4 * 8
-    with ProcessPoolExecutor(6) as pool:
-        return dict(pool.map(measure, cases, chunksize=8))
-
-
-@pytest.mark.parametrize(
-    "rule",
-    [
-        *("error", "hatch", "limbs", "parts", "overlap", "quarter", "strands"),
-        *("pleats", "joined", "third", "ends", "tips", "range", "load", "time"),
-        *("order", "skull", "weights", "hands", "collars"),
-        *("locks", "bends"),
-    ],
+RULES = (
+    *("error", "hatch", "limbs", "parts", "overlap", "quarter", "strands"),
+    *("pleats", "joined", "third", "ends", "tips", "range", "load", "time"),
+    *("order", "skull", "weights", "hands", "collars"),
+    *("locks", "bends"),
 )
-def test_every_figure_keeps_the_rule(sweep, rule):
-    wrong = {case: rows[rule] for case, rows in sweep.items() if rule in rows}
+
+
+@pytest.mark.parametrize("body", BUILDS)
+@pytest.mark.parametrize("name", POSED)
+def test_every_figure_keeps_the_rules(name, body):
+    wrong = {}
+    for yaw in YAWS:
+        case, rows = measure((name, body, yaw))
+        wrong |= {(case, rule): rows[rule] for rule in RULES if rule in rows}
     assert not wrong
 
 
@@ -821,25 +816,32 @@ def test_no_strand_goes_over_the_face(name, yaw):
     assert not [*skull(wide(found), loose(found, p, s), planned(found, p, s), p)]
 
 
-def test_the_weight_on_each_leg_comes_from_the_build():
+@pytest.mark.parametrize("name", POSED)
+def test_the_weight_on_each_leg_comes_from_the_build(name):
+    for body in ("tall", "child", "broad"):
+        kind = BUILDS[body]
+        _, p, s = posed(name, body)
+        points = solve(s, kind)
+        mass = centre(points)
+        gaps = []
+        for side in ("left", "right"):
+            heel, toe = points[f"{side}.heel"], points[f"{side}.toe"]
+            if max(heel[1], toe[1]) > 4:
+                break
+            middle = [(heel[i] + toe[i]) / 2 for i in (0, 2)]
+            gaps.append(dist(middle, (mass[0], mass[2])))
+        if len(gaps) < 2:
+            continue
+        left, right = gaps
+        load = Body(p, s, kind).load["left"]
+        assert load == pytest.approx(right / (left + right))
+
+
+def test_another_build_changes_the_loose_drawing():
     changed = 0
     for name in POSED:
-        for body in ("tall", "child", "broad"):
-            kind = BUILDS[body]
-            found, p, s = posed(name, body)
-            points = solve(s, kind)
-            mass = centre(points)
-            gaps = []
-            for side in ("left", "right"):
-                heel, toe = points[f"{side}.heel"], points[f"{side}.toe"]
-                if max(heel[1], toe[1]) > 4:
-                    break
-                middle = [(heel[i] + toe[i]) / 2 for i in (0, 2)]
-                gaps.append(dist(middle, (mass[0], mass[2])))
-            if len(gaps) < 2:
-                continue
-            left, right = gaps
-            load = Body(p, s, kind).load["left"]
-            assert load == pytest.approx(right / (left + right))
-            changed += loose(found, p, s, build=kind) != loose(found, p, s)
+        found, p, s = posed(name, "tall")
+        changed += loose(found, p, s, build=BUILDS["tall"]) != loose(found, p, s)
+        if changed:
+            break
     assert changed
